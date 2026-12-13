@@ -54,10 +54,8 @@ if (-not $edge) {
   return
 }
 
-Start-Process -FilePath $edge -ArgumentList @(
-  '--app=http://127.0.0.1:8888/',
-  '--window-size=400,560',
-  ('--user-data-dir="{0}"' -f $profileDir),
-  '--autoplay-policy=no-user-gesture-required',
-  '--no-first-run'
-)
+# Pass one command-line string (not an array) so the quotes around a profile path
+# that contains spaces survive Start-Process on Windows PowerShell 5.1.
+$edgeArgs = '--app=http://127.0.0.1:8888/ --window-size=400,560 --no-first-run ' +
+  '--autoplay-policy=no-user-gesture-required --user-data-dir="' + $profileDir + '"'
+Start-Process -FilePath $edge -ArgumentList $edgeArgs
