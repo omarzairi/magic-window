@@ -101,9 +101,16 @@ if (-not $edge) {
   return
 }
 
+# Edge can keep this profile running in the background after its window closes,
+# and a running profile ignores new flags (like the speed extension below). No
+# Magic Window is open at this point, so stop those leftovers first.
+Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" |
+  Where-Object { $_.CommandLine -like "*$profileDir*" } |
+  ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+
 # Pass one command-line string (not an array) so the quotes around a profile path
 # that contains spaces survive Start-Process on Windows PowerShell 5.1.
-$edgeArgs = '--app=http://127.0.0.1:8888/ --window-size=400,560 --no-first-run ' +
+$edgeArgs = '--app=http://127.0.0.1:8888/ --window-size=400,700--no-first-run ' +
   '--autoplay-policy=no-user-gesture-required --user-data-dir="' + $profileDir + '" ' +
   '--load-extension="' + (Join-Path $repo 'extension') + '"'
 Start-Process -FilePath $edge -ArgumentList $edgeArgs
