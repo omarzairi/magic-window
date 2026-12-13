@@ -4,6 +4,8 @@ import { checkAccounts } from './lib/accounts.js';
 import { createMagicPlayer } from './lib/player.js';
 import { runTakeover } from './lib/takeover.js';
 import { debounce } from './lib/debounce.js';
+import { parseEpisodeInput } from './lib/links.js';
+import { startEpisode } from './lib/start-episode.js';
 
 const $ = (id) => document.getElementById(id);
 const cap = (s) => s[0].toUpperCase() + s.slice(1);
@@ -285,14 +287,192 @@ async function startMain() {
   const events = new EventSource('/events');
   events.addEventListener('summon', () => doTakeover(false));
 
+  async function playEpisodeUri(uri, label) {
+    setStatus(`Starting ${label || 'episode'}…`);
+    try {
+      await startEpisode({ mainApi, magicApi, deviceId: ctx.deviceId, episodeUri: uri, wait: sleep });
+    } catch (err) {
+      setStatus(`Couldn't play that: ${err.message}`, 'bad', 8000);
+    }
+  }
+  ctx.playEpisodeUri = playEpisodeUri;
+
   buildLibrary(ctx);
   await doTakeover(false); // on open, grab a podcast the main account is already playing
 }
 
-// Replaced by Task 9 (Your shows / Search / Link).
-function buildLibrary() {
-  document.getElementById('tabs').innerHTML = '';
-  document.getElementById('list').innerHTML = '<div class="list-empty">Your shows and search are coming next.</div>';
+/* ---------- Your shows / Search / Link ---------- */
+const TABS = [['shows', 'Your shows'], ['search', 'Search'], ['link', 'Link']];
+
+const fmtDuration = (ms) => {
+  const min = Math.round(ms / 60000);
+  return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${min % 60} min`;
+};
+const imageUrl = (item) => item?.images?.[0]?.url || '';
+
+function listItem({ img, l1, l2, onClick }) {
+  const btn = document.createElement('button');
+  btn.className = 'list-item';
+  btn.innerHTML = `<div class="thumb"></div><div class="lines"><div class="l1"></div><div class="l2"></div></div>`;
+  if (img) btn.querySelector('.thumb').style.backgroundImage = `url("${img}")`;
+  btn.querySelector('.l1').textContent = l1;
+  btn.querySelector('.l2').textContent = l2 || '';
+  btn.onclick = onClick;
+  return btn;
+}
+
+function buildLibrary(ctx) {
+  const tabsEl = document.getElementById('tabs');
+  const listEl = document.getElementById('list');
+  let active = 'shows';
+  let savedShows = null; // cached for the window's life
+
+  tabsEl.innerHTML = '';
+  for (const [key, label] of TABS) {
+    const btn = document.createElement('button');
+    btn.className = 'tab';
+    btn.textContent = label;
+    btn.onclick = () => { active = key; render(); };
+    tabsEl.append(btn);
+  }
+
+  const clear = () => { listEl.innerHTML = ''; };
+  const message = (text) => {
+    const div = document.createElement('div');
+    div.className = 'list-empty';
+    div.textContent = text;
+    listEl.append(div);
+  };
+  const play = (ep) => ctx.playEpisodeUri(ep.uri, ep.name);
+
+  function showEpisodes(show, episodes, backTo) {
+    clear();
+    const back = document.createElement('button');
+    back.className = 'back';
+    back.textContent = '‹ Back';
+    back.onclick = backTo;
+    listEl.append(back);
+    if (!episodes.length) return message('No episodes here.');
+    for (const ep of episodes) {
+      listEl.append(listItem({
+        img: imageUrl(ep) || imageUrl(show),
+        l1: ep.name,
+        l2: `${ep.release_date || ''}${ep.duration_ms ? ` · ${fmtDuration(ep.duration_ms)}` : ''}`,
+        onClick: () => play(ep),
+      }));
+    }
+  }
+
+  async function openShow(show, backTo) {
+    clear();
+    message('Loading episodes…');
+    try {
+      const episodes = await ctx.mainApi.getShowEpisodes(show.id);
+      showEpisodes(show, episodes, backTo);
+    } catch {
+      clear();
+      message('Could not load episodes.');
+    }
+  }
+
+  async function renderShows() {
+    clear();
+    message('Loading your shows…');
+    try {
+      if (!savedShows) savedShows = await ctx.mainApi.getSavedShows();
+    } catch {
+      clear();
+      return message('Could not load your shows.');
+    }
+    clear();
+    if (!savedShows.length) return message('No saved shows on your main account yet.');
+    for (const show of savedShows) {
+      listEl.append(listItem({
+        img: imageUrl(show),
+        l1: show.name,
+        l2: show.publisher || '',
+        onClick: () => openShow(show, renderShows),
+      }));
+    }
+  }
+
+  function renderSearch() {
+    clear();
+    const input = document.createElement('input');
+    input.className = 'text-input';
+    input.type = 'search';
+    input.placeholder = 'Search podcasts and episodes';
+    input.setAttribute('aria-label', 'Search');
+    const results = document.createElement('div');
+    results.style.marginTop = '10px';
+    listEl.append(input, results);
+
+    const run = debounce(async (query) => {
+      if (!query.trim()) { results.innerHTML = ''; return; }
+      try {
+        const { shows, episodes } = await ctx.magicApi.search(query);
+        results.innerHTML = '';
+        if (!shows.length && !episodes.length) {
+          const none = document.createElement('div');
+          none.className = 'list-empty';
+          none.textContent = 'Nothing found.';
+          return results.append(none);
+        }
+        for (const show of shows) {
+          results.append(listItem({ img: imageUrl(show), l1: show.name, l2: show.publisher || 'Show',
+            onClick: () => openShow(show, renderSearch) }));
+        }
+        for (const ep of episodes) {
+          results.append(listItem({ img: imageUrl(ep), l1: ep.name, l2: fmtDuration(ep.duration_ms || 0),
+            onClick: () => play(ep) }));
+        }
+      } catch {
+        results.innerHTML = '<div class="list-empty">Search failed. Try again.</div>';
+      }
+    }, 400);
+
+    input.oninput = () => run(input.value);
+    input.focus();
+  }
+
+  function renderLink() {
+    clear();
+    const input = document.createElement('input');
+    input.className = 'text-input';
+    input.type = 'text';
+    input.placeholder = 'Paste a Spotify episode link';
+    input.setAttribute('aria-label', 'Episode link');
+    const go = document.createElement('button');
+    go.className = 'btn primary';
+    go.textContent = 'Play';
+    const row = document.createElement('div');
+    row.className = 'row';
+    row.style.gap = '8px';
+    row.append(input, go);
+    const note = document.createElement('div');
+    note.className = 'list-empty';
+    note.style.textAlign = 'left';
+    note.textContent = 'Opens any episode, even one that isn’t in your shows.';
+    listEl.append(row, note);
+
+    const submit = () => {
+      const uri = parseEpisodeInput(input.value);
+      if (!uri) { note.textContent = 'Paste a full open.spotify.com/episode/… link.'; return; }
+      note.textContent = '';
+      ctx.playEpisodeUri(uri);
+    };
+    go.onclick = submit;
+    input.onkeydown = (e) => { if (e.key === 'Enter') submit(); };
+  }
+
+  function render() {
+    [...tabsEl.children].forEach((btn, i) => btn.setAttribute('aria-selected', String(TABS[i][0] === active)));
+    if (active === 'shows') return renderShows();
+    if (active === 'search') return renderSearch();
+    return renderLink();
+  }
+
+  render();
 }
 
 boot();
