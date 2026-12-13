@@ -37,6 +37,12 @@ if ($null -eq $health) {
   return
 }
 
+# Start the media-key helper (so the Play/Pause key toggles both). Its own mutex
+# keeps it to one instance; it exits on its own when the window closes.
+Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList (
+  '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}"' -f (Join-Path $PSScriptRoot 'media-key.ps1')
+)
+
 # 3. A window is already open: summon it. Otherwise open a new one.
 if ($health.clients -gt 0) {
   try { Invoke-RestMethod -Uri 'http://127.0.0.1:8888/summon' -Method Post -TimeoutSec 2 | Out-Null } catch {}
