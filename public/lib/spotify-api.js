@@ -1,0 +1,69 @@
+const BASE = 'https://api.spotify.com/v1';
+
+export class ApiError extends Error {
+  constructor(status, message, retryAfter) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.retryAfter = retryAfter;
+  }
+}
+
+const withoutNulls = (items = []) => items.filter(Boolean);
+const clampPercent = (value) => Math.min(100, Math.max(0, Math.round(value)));
+
+/** Spotify Web API calls for one account. getToken() supplies a fresh access token. */
+export function createApi({ getToken, fetchImpl = fetch }) {
+  async function request(method, path, { query, body } = {}) {
+    const url = `${BASE}${path}${query ? `?${new URLSearchParams(query)}` : ''}`;
+    const headers = { authorization: `Bearer ${await getToken()}` };
+    const init = { method, headers };
+    if (body !== undefined) {
+      headers['content-type'] = 'application/json';
+      init.body = JSON.stringify(body);
+    }
+    const res = await fetchImpl(url, init);
+    const text = await res.text();
+    let data = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = null; // some player endpoints answer 200 with a non-JSON body
+    }
+    if (!res.ok) {
+      const retryAfter = res.headers.get('retry-after');
+      throw new ApiError(
+        res.status,
+        data?.error?.message || `Spotify request failed (${res.status})`,
+        retryAfter === null ? null : Number(retryAfter),
+      );
+    }
+    return data;
+  }
+
+  return {
+    getMe: () => request('GET', '/me'),
+    getCurrentlyPlaying: () => request('GET', '/me/player/currently-playing', { query: { additional_types: 'episode' } }),
+    getPlaybackState: () => request('GET', '/me/player', { query: { additional_types: 'episode' } }),
+    pause: () => request('PUT', '/me/player/pause'),
+    resume: () => request('PUT', '/me/player/play'),
+    setVolume: (percent) => request('PUT', '/me/player/volume', { query: { volume_percent: clampPercent(percent) } }),
+    play: (deviceId, uri, positionMs) => request('PUT', '/me/player/play', {
+      query: { device_id: deviceId },
+      body: { uris: [uri], position_ms: Math.max(0, Math.round(positionMs)) },
+    }),
+    getSavedShows: async () => {
+      const data = await request('GET', '/me/shows', { query: { limit: 50 } });
+      return withoutNulls(data?.items).map((item) => item.show);
+    },
+    getShowEpisodes: async (showId) => {
+      const data = await request('GET', `/shows/${encodeURIComponent(showId)}/episodes`, { query: { limit: 50, market: 'from_token' } });
+      return withoutNulls(data?.items);
+    },
+    getEpisode: (id) => request('GET', `/episodes/${encodeURIComponent(id)}`, { query: { market: 'from_token' } }),
+    search: async (query) => {
+      const data = await request('GET', '/search', { query: { q: query, type: 'show,episode', limit: 10, market: 'from_token' } });
+      return { shows: withoutNulls(data?.shows?.items), episodes: withoutNulls(data?.episodes?.items) };
+    },
+  };
+}
