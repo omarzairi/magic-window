@@ -1,89 +1,86 @@
-# Magic Window
-
-A small pop-up window that plays a **podcast on a second Spotify account** while your
-**main account keeps playing music** in the normal Spotify app, each with its own
-volume. Press **Ctrl+Alt+P** and, if Spotify is playing a podcast, it jumps into the
-window at the same spot so Spotify is free for music.
+<h1 align="center">🪟 Magic Window</h1>
 
 <p align="center">
-  <img src="docs/player.png" width="320" alt="Magic Window playing a podcast while the Spotify app plays a song, each with its own volume">
-  &nbsp;&nbsp;
-  <img src="docs/search.png" width="320" alt="Searching for a podcast, with results appearing as you type">
+  <b>Want to play podcasts and music at the same time?</b><br>
+  Spotify doesn't support dual play, so I created this.
 </p>
 
-It needs **two Spotify Premium accounts** (one for music, one for the podcast). Nothing
-is installed into Spotify and nothing is modified: this runs beside it.
+<p align="center">
+  <img alt="Windows" src="https://img.shields.io/badge/Windows-11-0078D4?logo=windows&logoColor=white">
+  <img alt="Spotify Premium" src="https://img.shields.io/badge/Spotify-Premium%20×2-1ED760?logo=spotify&logoColor=white">
+  <img alt="Node.js" src="https://img.shields.io/badge/Node.js-22%2B-5FA04E?logo=nodedotjs&logoColor=white">
+  <img alt="No dependencies" src="https://img.shields.io/badge/dependencies-none-555">
+</p>
 
-## What it does
+<p align="center">
+  <img src="docs/player.png" width="300" alt="Magic Window playing a podcast while Spotify plays a song">
+  &nbsp;&nbsp;
+  <img src="docs/search.png" width="300" alt="Searching for a podcast as you type">
+</p>
 
-- **Podcast player**: cover art, seek bar, 15-second skips, playback speed (0.5x to 3.5x)
-  and a sleep timer (5 minutes to 1 hour, or the end of the episode).
-- **Music card**: the song your main account is playing, with its cover, previous /
-  play-pause / next, and its own volume slider. When Spotify is playing a podcast instead,
-  **Move here** brings it into the window.
-- **Play/pause both**: the big play button and your keyboard's **Play/Pause** key pause
-  everything if anything is playing, and play both otherwise. **Stop** stops both.
-- **Your shows / Search / Link**: pick any podcast without copying links. Search updates as
-  you type; episodes you've started show how much is left.
-- **Continue listening**: close the window and it picks up the same episode where you left off.
+Magic Window is a small pop-up player. Your **music keeps playing in the Spotify app** while a
+**podcast plays in the window**, each with its own volume. It uses a second Spotify account
+for the podcast, so Spotify never makes you choose one or the other.
 
-## One-time setup
+## ✨ Features
 
-### 1. Create a Spotify developer app
-1. Go to <https://developer.spotify.com/dashboard> and log in (either account is fine).
-2. **Create app**:
-   - **Redirect URI:** `http://127.0.0.1:8888/callback` (exactly)
-   - Tick **Web API** and **Web Playback SDK**
-3. Open the app's **Settings → User Management** and add **both** accounts (name + email).
-4. Copy the **Client ID** from Settings. (The Client *secret* is not needed; leave it alone.)
+| | |
+|---|---|
+| 🎧 **Podcast + music together** | Two players, two volume sliders, one window |
+| ⏯️ **One key for both** | Your keyboard's Play/Pause pauses or plays both; Stop stops both |
+| 🎵 **Music card** | Cover art, song and artist, previous / play / next for the Spotify app |
+| 🔎 **Search as you type** | Find any podcast or episode, no links to copy |
+| ⏩ **Playback speed** | 0.5x to 3.5x, like Spotify |
+| 🌙 **Sleep timer** | 5 minutes to 1 hour, or the end of the episode |
+| ↩️ **Continue listening** | Reopen the window and pick up where you left off |
+| ⌨️ **Ctrl+Alt+P** | Opens the window and moves a podcast Spotify is playing into it |
 
-### 2. Install the shortcut
-In this folder, right-click `launcher\install-shortcut.ps1` → **Run with PowerShell**
-(or run it from a terminal). This adds a **Magic Window** entry to the Start menu with a
-**Ctrl+Alt+P** hotkey. Node.js and Microsoft Edge must be installed.
+## 📋 You'll need
 
-### 3. First run
-1. Press **Ctrl+Alt+P**. The window opens on its setup screen.
-2. Paste your **Client ID** and click **Save**.
-3. **Log in** the music (main) account.
-4. **Log in** the podcast (second) account: on Spotify's page click **"Not you?"** and
-   sign in with the second account. It must be **Premium**.
+- Windows with **Microsoft Edge** and **Node.js 22+**
+- **Two Spotify Premium accounts**: one for music, one for the podcast
 
-The window remembers both logins, so you only do this once.
+## 🚀 Setup (once)
 
-### 4. Turn on playback speed (once)
-Spotify's player has no speed setting, so a tiny extension in `extension/` sets it. The
-launcher loads it into the window's own Edge profile (your normal Edge is untouched). If the
-**1x** button stays grey, Edge has switched the extension off: open the window's extension
-page with
+**1. Create a Spotify app**
+- Go to the [Spotify developer dashboard](https://developer.spotify.com/dashboard) → **Create app**
+- Redirect URI: `http://127.0.0.1:8888/callback`
+- Tick **Web API** and **Web Playback SDK**
+- In **Settings → User Management**, add **both** accounts
+- Copy the **Client ID** (you don't need the secret)
+
+**2. Add the shortcut**
+- Right-click `launcher\install-shortcut.ps1` → **Run with PowerShell**
+- This adds **Magic Window** to the Start menu with the **Ctrl+Alt+P** hotkey
+
+**3. Log in**
+- Press **Ctrl+Alt+P**, paste the Client ID, click **Save**
+- Log in your **music** account, then your **podcast** account (click **"Not you?"** on Spotify's page to switch)
+
+**4. Turn on speed control**
+- Open the window's extensions page:
+  `msedge --user-data-dir="%LOCALAPPDATA%\MagicWindow\edge-profile" edge://extensions`
+- Turn on **Developer mode** and switch on **Magic Window speed control**
+  (or **Load unpacked** → choose the `extension` folder)
+- Close the window and press **Ctrl+Alt+P** again
+
+## 🎮 Using it
+
+- **Ctrl+Alt+P** opens the window, or brings it to the front
+- Pick a podcast from **Your shows**, **Search** or a **Link**
+- The big ▶ button and your **Play/Pause** key control **both** players
+- Each player has its own 🔊 slider; click the speaker to mute
+
+## 💡 Good to know
+
+- Podcast progress is saved on the **second** account
+- A tiny helper runs while the window is open so the media keys reach both players. It
+  hands keys to Spotify if the window can't take them, and exits when you close the window
+- This is a personal tool: Spotify's developer rules discourage mixing its audio with other audio
+
+## 🛠️ Developing
 
 ```
-msedge --user-data-dir="%LOCALAPPDATA%\MagicWindow\edge-profile" edge://extensions
+npm test      # run the tests
+npm start     # local server on http://127.0.0.1:8888
 ```
-
-switch **Magic Window speed control** on, then close and reopen the window.
-
-## Daily use
-
-- **Ctrl+Alt+P** opens the window, or brings it to the front and moves a podcast that
-  Spotify is playing into it.
-- The **music** slider controls the Spotify app's volume while Spotify is playing.
-- A tiny helper runs in the background while the window is open so the media keys reach
-  both players. If the window can't take a key press, the key goes to Spotify as usual. The
-  helper exits when you close the window.
-- After updating the code, press **Ctrl+Alt+P**: the launcher restarts its background
-  server and helper if their code changed.
-
-## Good to know
-
-- Episodes played in the window save their progress on the **second** account, not your main one.
-- Spotify's developer rules discourage overlapping its audio with other audio; this is a
-  personal tool, and the only realistic risk is Spotify disabling the developer key.
-
-## Developing
-
-```
-npm test        # run the unit tests
-npm start       # run the local server on http://127.0.0.1:8888
-```
-No dependencies; plain Node, HTML, CSS and JavaScript.
