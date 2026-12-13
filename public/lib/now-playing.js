@@ -20,3 +20,17 @@ export function describeMusic(state) {
     volume: state.device.volume_percent ?? null,
   };
 }
+
+/** The episode loaded in the magic player (an SDK state), saved so it can be continued later. */
+export function describeEpisode(state) {
+  const track = state?.track_window?.current_track;
+  if (!track) return null;
+  return {
+    uri: track.uri,
+    title: track.name || '',
+    show: track.album?.name || (track.artists || []).map((a) => a.name).join(', '),
+    image: pickImage(track.album?.images, COVER_PX),
+    positionMs: state.position || 0,
+    durationMs: state.duration || 0,
+  };
+}

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { describeMusic, pickImage } from '../public/lib/now-playing.js';
+import { describeEpisode, describeMusic, pickImage } from '../public/lib/now-playing.js';
 
 const images = [
   { url: 'big', width: 640, height: 640 },
@@ -45,4 +45,21 @@ test('describeMusic is null without an active device or anything loaded', () => 
   assert.equal(describeMusic(null), null);
   assert.equal(describeMusic({ device: { volume_percent: 5 }, item: null }), null);
   assert.equal(describeMusic({ device: null, item: { type: 'track', name: 'x' } }), null);
+});
+
+test('describeEpisode keeps what is needed to continue the episode later', () => {
+  const state = {
+    paused: true,
+    position: 61000,
+    duration: 3600000,
+    track_window: { current_track: { uri: 'spotify:episode:e1', name: 'Ep 1', album: { name: 'The Show', images } } },
+  };
+  assert.deepEqual(describeEpisode(state), {
+    uri: 'spotify:episode:e1', title: 'Ep 1', show: 'The Show', image: 'mid', positionMs: 61000, durationMs: 3600000,
+  });
+});
+
+test('describeEpisode is null when nothing is loaded', () => {
+  assert.equal(describeEpisode(null), null);
+  assert.equal(describeEpisode({ track_window: { current_track: null } }), null);
 });
