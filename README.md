@@ -40,6 +40,10 @@ The window remembers both logins, so you only do this once.
 - **Podcast** slider — the window's volume. **Music** slider — the Spotify app's volume
   (works while Spotify is actively playing).
 - **Take over** — moves a podcast playing in Spotify into the window at any time.
+- **Play/pause both** — the window's play button, your keyboard's **Play/Pause media key**,
+  and the on-screen media controls all pause and resume the podcast *and* the music together.
+  A tiny helper runs in the background while the window is open so the media key reaches both;
+  it releases the key and exits when you close the window.
 
 ## Good to know
 
