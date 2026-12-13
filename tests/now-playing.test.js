@@ -26,7 +26,7 @@ test('describeMusic describes a track with its artists and cover', () => {
     item: { type: 'track', name: 'Song', artists: [{ name: 'A' }, { name: 'B' }], album: { images } },
   };
   assert.deepEqual(describeMusic(state), {
-    title: 'Song', subtitle: 'A, B', image: 'mid', playing: true, volume: 40,
+    title: 'Song', subtitle: 'A, B', image: 'mid', playing: true, volume: 40, isEpisode: false,
   });
 });
 
@@ -37,7 +37,7 @@ test('describeMusic describes an episode with its show name', () => {
     item: { type: 'episode', name: 'Ep', show: { name: 'The Show' }, images },
   };
   assert.deepEqual(describeMusic(state), {
-    title: 'Ep', subtitle: 'The Show', image: 'mid', playing: false, volume: 10,
+    title: 'Ep', subtitle: 'The Show', image: 'mid', playing: false, volume: 10, isEpisode: true,
   });
 });
 

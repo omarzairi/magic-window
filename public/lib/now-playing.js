@@ -18,6 +18,7 @@ export function describeMusic(state) {
     image: pickImage(isEpisode ? item.images : item.album?.images, COVER_PX),
     playing: Boolean(state.is_playing),
     volume: state.device.volume_percent ?? null,
+    isEpisode,
   };
 }
 
