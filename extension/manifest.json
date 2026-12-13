@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Magic Window speed control",
+  "version": "1.0.0",
+  "description": "Lets the Magic Window change podcast playback speed.",
+  "content_scripts": [
+    {
+      "matches": ["https://sdk.scdn.co/*"],
+      "js": ["speed.js"],
+      "all_frames": true,
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ]
+}
