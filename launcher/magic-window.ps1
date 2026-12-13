@@ -1,6 +1,6 @@
 # Magic Window launcher.
-# Starts the local server if it isn't running, then opens the window, or — if a
-# window is already open — summons it to take over whatever podcast is playing.
+# Starts the local server if it isn't running, then opens the window, or (if a
+# window is already open) summons it to take over whatever podcast is playing.
 $ErrorActionPreference = 'SilentlyContinue'
 
 $repo = Split-Path -Parent $PSScriptRoot
@@ -22,8 +22,33 @@ function Get-Health {
   try { return Invoke-RestMethod -Uri 'http://127.0.0.1:8888/health' -TimeoutSec 1 } catch { return $null }
 }
 
-# 2. Start the server hidden if it isn't answering, and wait for it.
+# A background process whose code changed after it started is stale (it would be
+# missing new endpoints until the next reboot), so it gets restarted.
+function Test-Stale($proc, $files) {
+  $newest = ($files | Measure-Object -Property LastWriteTime -Maximum).Maximum
+  return ($null -ne $proc) -and ($proc.StartTime -lt $newest)
+}
+
+function Get-ServerProcess {
+  $conn = Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort 8888 -State Listen | Select-Object -First 1
+  if (-not $conn) { return $null }
+  $proc = Get-Process -Id $conn.OwningProcess
+  if ($proc -and $proc.ProcessName -eq 'node') { return $proc }
+  return $null
+}
+
+# 2. Start the server hidden if it isn't answering (or is stale), and wait for it.
 $health = Get-Health
+$hadClients = 0
+if ($null -ne $health) {
+  $server = Get-ServerProcess
+  if (Test-Stale $server (Get-ChildItem (Join-Path $repo 'server') -Filter '*.js')) {
+    $hadClients = [int]$health.clients
+    Stop-Process -Id $server.Id -Force
+    $server.WaitForExit(3000) | Out-Null
+    $health = $null
+  }
+}
 if ($null -eq $health) {
   Start-Process -FilePath 'node' -ArgumentList 'server/server.js' -WorkingDirectory $repo -WindowStyle Hidden
   for ($i = 0; $i -lt 25; $i++) {
@@ -37,10 +62,26 @@ if ($null -eq $health) {
   return
 }
 
+# After a restart, give open windows time to reconnect before counting them,
+# or a window that is already open would get a duplicate.
+for ($i = 0; $i -lt 30 -and $health.clients -lt $hadClients; $i++) {
+  Start-Sleep -Milliseconds 250
+  $fresh = Get-Health
+  if ($null -ne $fresh) { $health = $fresh }
+}
+
 # Start the media-key helper (so the Play/Pause key toggles both). Its own mutex
-# keeps it to one instance; it exits on its own when the window closes.
+# keeps it to one instance; it exits on its own when the window closes. A helper
+# left over from older code is stopped first so the new one can take the keys.
+$helperScript = Join-Path $PSScriptRoot 'media-key.ps1'
+Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
+  Where-Object { $_.CommandLine -like '*media-key.ps1*' } |
+  ForEach-Object {
+    $helper = Get-Process -Id $_.ProcessId
+    if (Test-Stale $helper (Get-Item $helperScript)) { Stop-Process -Id $helper.Id -Force; $helper.WaitForExit(3000) | Out-Null }
+  }
 Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList (
-  '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}"' -f (Join-Path $PSScriptRoot 'media-key.ps1')
+  '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}"' -f $helperScript
 )
 
 # 3. A window is already open: summon it. Otherwise open a new one.
