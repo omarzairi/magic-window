@@ -1,0 +1,13 @@
+{
+  "name": "magic-window",
+  "private": true,
+  "type": "module",
+  "description": "Pop-up window that plays a podcast on a second Spotify account while the main account plays music.",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node server/server.js",
+    "test": "node --test"
+  }
+}
