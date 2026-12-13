@@ -25,7 +25,10 @@ const me = { main: null, magic: null }; // cached getMe() per role
 // as "open" (and can summon it) even on the loading/setup screen, before login.
 // This is what stops a second press of the shortcut from opening a duplicate window.
 let onSummon = () => {};
-new EventSource('/events').addEventListener('summon', () => onSummon());
+let onToggle = () => {};
+const summonStream = new EventSource('/events');
+summonStream.addEventListener('summon', () => onSummon());
+summonStream.addEventListener('toggle', () => onToggle());
 
 const setNotice = (msg = '') => { $('setupNotice').textContent = msg; };
 
@@ -212,6 +215,20 @@ async function startMain() {
   });
   player.onError((_kind, message) => setStatus(message, 'bad', 6000));
 
+  // Master play/pause: move the podcast and the music together (the Fn/media key
+  // reaches this through the background helper's POST /toggle, and the play button
+  // and the OS media controls call it directly).
+  async function toggleBoth() {
+    const resume = playback.paused;
+    if (resume) player.resume(); else player.pause();
+    try { if (resume) await mainApi.resume(); else await mainApi.pause(); } catch {}
+  }
+  onToggle = () => toggleBoth();
+  if ('mediaSession' in navigator) {
+    navigator.mediaSession.setActionHandler('play', () => toggleBoth());
+    navigator.mediaSession.setActionHandler('pause', () => toggleBoth());
+  }
+
   // smooth-ish seek bar between state events
   setInterval(() => {
     if (seeking || !playback.durationMs) return;
@@ -222,7 +239,7 @@ async function startMain() {
     el('tCur').textContent = fmtTime(clamped);
   }, 500);
 
-  el('play').onclick = () => player.togglePlay();
+  el('play').onclick = () => toggleBoth();
   el('back15').onclick = () => player.skip(-15_000);
   el('fwd15').onclick = () => player.skip(15_000);
   el('seek').oninput = () => { seeking = true; el('tCur').textContent = fmtTime(Number(el('seek').value)); };
