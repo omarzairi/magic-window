@@ -21,6 +21,12 @@ const magicApi = createApi({ getToken: () => auth.getAccessToken('magic') });
 
 const me = { main: null, magic: null }; // cached getMe() per role
 
+// One SSE connection for the whole page life, so the launcher counts this window
+// as "open" (and can summon it) even on the loading/setup screen, before login.
+// This is what stops a second press of the shortcut from opening a duplicate window.
+let onSummon = () => {};
+new EventSource('/events').addEventListener('summon', () => onSummon());
+
 const setNotice = (msg = '') => { $('setupNotice').textContent = msg; };
 
 /* ---------- setup screen ---------- */
@@ -284,8 +290,7 @@ async function startMain() {
   }
   el('takeover').onclick = () => doTakeover(true);
 
-  const events = new EventSource('/events');
-  events.addEventListener('summon', () => doTakeover(false));
+  onSummon = () => doTakeover(false);
 
   async function playEpisodeUri(uri, label) {
     setStatus(`Starting ${label || 'episode'}…`);
