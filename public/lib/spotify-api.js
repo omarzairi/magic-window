@@ -47,6 +47,8 @@ export function createApi({ getToken, fetchImpl = fetch }) {
     getPlaybackState: () => request('GET', '/me/player', { query: { additional_types: 'episode' } }),
     pause: () => request('PUT', '/me/player/pause'),
     resume: () => request('PUT', '/me/player/play'),
+    next: () => request('POST', '/me/player/next'),
+    previous: () => request('POST', '/me/player/previous'),
     setVolume: (percent) => request('PUT', '/me/player/volume', { query: { volume_percent: clampPercent(percent) } }),
     play: (deviceId, uri, positionMs) => request('PUT', '/me/player/play', {
       query: { device_id: deviceId },

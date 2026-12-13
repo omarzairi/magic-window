@@ -41,6 +41,16 @@ test('pause and resume use the player endpoints without a body', async () => {
   ]);
 });
 
+test('next and previous skip on the active device', async () => {
+  const { api, fetch } = apiWith(() => jsonResponse(204));
+  await api.next();
+  await api.previous();
+  assert.deepEqual(fetch.calls.map((c) => [c.init.method, c.url, c.init.body]), [
+    ['POST', `${BASE}/me/player/next`, undefined],
+    ['POST', `${BASE}/me/player/previous`, undefined],
+  ]);
+});
+
 test('setVolume clamps and rounds', async () => {
   const { api, fetch } = apiWith(() => jsonResponse(204));
   await api.setVolume(104.6);
