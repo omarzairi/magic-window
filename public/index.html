@@ -1,1 +1,62 @@
-<!doctype html><title>Magic Window</title>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Magic Window</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<div id="app">
+
+  <div id="loading" class="screen">
+    <div class="spinner" aria-hidden="true"></div>
+    <div>Starting Magic Window…</div>
+  </div>
+
+  <section id="setup" class="screen" hidden>
+    <div class="head">
+      <div class="mark">MW</div>
+      <div>
+        <h1>Magic Window</h1>
+        <p class="tagline">Play a podcast alongside your music.</p>
+      </div>
+    </div>
+
+    <div class="field">
+      <label for="clientId">Spotify Client ID</label>
+      <div class="row">
+        <input id="clientId" class="text-input" type="text" autocomplete="off" spellcheck="false" placeholder="From your Spotify developer app">
+        <button id="saveClient" class="btn">Save</button>
+      </div>
+    </div>
+
+    <div class="account-list">
+      <div class="account">
+        <div class="who">
+          <div class="role">Music — plays in Spotify</div>
+          <div id="mainName" class="name empty">Not connected</div>
+        </div>
+        <div id="mainTick" class="tick" hidden>✓</div>
+        <button id="loginMain" class="btn" disabled>Log in</button>
+      </div>
+      <div class="account">
+        <div class="who">
+          <div class="role">Podcast — plays here</div>
+          <div id="magicName" class="name empty">Not connected</div>
+        </div>
+        <div id="magicTick" class="tick" hidden>✓</div>
+        <button id="loginMagic" class="btn" disabled>Log in</button>
+      </div>
+    </div>
+
+    <p id="setupNotice" class="notice" role="alert"></p>
+  </section>
+
+  <main id="main" class="screen" hidden></main>
+
+</div>
+<script type="module" src="/app.js"></script>
+</body>
+</html>
