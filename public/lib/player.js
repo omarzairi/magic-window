@@ -51,6 +51,7 @@ export async function createMagicPlayer({ getToken, volume = 0.7 }) {
   return {
     deviceId,
     togglePlay: () => player.togglePlay(),
+    getState: () => player.getCurrentState(),
     pause: () => player.pause(),
     resume: () => player.resume(),
     seek: (ms) => player.seek(Math.max(0, ms)),

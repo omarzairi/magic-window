@@ -6,6 +6,7 @@ import { runTakeover } from './lib/takeover.js';
 import { debounce } from './lib/debounce.js';
 import { parseEpisodeInput } from './lib/links.js';
 import { startEpisode } from './lib/start-episode.js';
+import { decideStop, decideToggle } from './lib/toggle.js';
 
 const $ = (id) => document.getElementById(id);
 const cap = (s) => s[0].toUpperCase() + s.slice(1);
@@ -26,9 +27,11 @@ const me = { main: null, magic: null }; // cached getMe() per role
 // This is what stops a second press of the shortcut from opening a duplicate window.
 let onSummon = () => {};
 let onToggle = () => {};
+let onStop = () => {};
 const summonStream = new EventSource('/events');
 summonStream.addEventListener('summon', () => onSummon());
 summonStream.addEventListener('toggle', () => onToggle());
+summonStream.addEventListener('stop', () => onStop());
 
 const setNotice = (msg = '') => { $('setupNotice').textContent = msg; };
 
@@ -215,18 +218,37 @@ async function startMain() {
   });
   player.onError((_kind, message) => setStatus(message, 'bad', 6000));
 
-  // Master play/pause: move the podcast and the music together (the Fn/media key
-  // reaches this through the background helper's POST /toggle, and the play button
-  // and the OS media controls call it directly).
-  async function toggleBoth() {
-    const resume = playback.paused;
-    if (resume) player.resume(); else player.pause();
-    try { if (resume) await mainApi.resume(); else await mainApi.pause(); } catch {}
+  // Master play/pause: if anything is playing, pause it all; otherwise play both.
+  // The media keys reach this through the background helper (POST /toggle and
+  // /stop); the play button and the OS media controls call it directly.
+  let lastMusicState = null; // from the last poll, used if a fresh read fails
+  async function readSides() {
+    const [podState, musicState] = await Promise.all([
+      player.getState().catch(() => null),
+      mainApi.getPlaybackState().catch(() => lastMusicState),
+    ]);
+    return {
+      podcast: { loaded: Boolean(podState?.track_window?.current_track), playing: Boolean(podState && !podState.paused) },
+      music: { active: Boolean(musicState?.device && musicState?.item), playing: Boolean(musicState?.is_playing) },
+    };
   }
+  async function applySides(plan) {
+    const jobs = [];
+    if (plan.podcast === 'pause') jobs.push(player.pause());
+    if (plan.podcast === 'resume') jobs.push(player.resume());
+    if (plan.music === 'pause') jobs.push(mainApi.pause());
+    if (plan.music === 'resume') jobs.push(mainApi.resume());
+    await Promise.allSettled(jobs);
+    setTimeout(pollMain, 700);
+  }
+  const toggleBoth = async () => applySides(decideToggle(await readSides()));
+  const stopBoth = async () => applySides(decideStop(await readSides()));
   onToggle = () => toggleBoth();
+  onStop = () => stopBoth();
   if ('mediaSession' in navigator) {
     navigator.mediaSession.setActionHandler('play', () => toggleBoth());
     navigator.mediaSession.setActionHandler('pause', () => toggleBoth());
+    navigator.mediaSession.setActionHandler('stop', () => stopBoth());
   }
 
   // smooth-ish seek bar between state events
@@ -279,6 +301,7 @@ async function startMain() {
     if (document.visibilityState !== 'visible') return;
     try {
       const state = await mainApi.getPlaybackState();
+      lastMusicState = state;
       const device = state?.device;
       setMusicEnabled(Boolean(device), device?.volume_percent);
       if (Date.now() > statusStickyUntil) {
