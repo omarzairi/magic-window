@@ -1,8 +1,8 @@
 <h1 align="center">🪟 Magic Window</h1>
 
 <p align="center">
-  <b>Want to play podcasts and music at the same time?</b><br>
-  Spotify doesn't support dual play, so I created this.
+  <b>Spotify plays one thing at a time. Magic Window plays two.</b><br>
+  No dual play in Spotify, so I built it: music in the app, a podcast in the window, each at its own volume.
 </p>
 
 <p align="center">
