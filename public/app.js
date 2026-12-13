@@ -4,9 +4,15 @@ import { checkAccounts } from './lib/accounts.js';
 import { createMagicPlayer } from './lib/player.js';
 import { runTakeover } from './lib/takeover.js';
 import { debounce } from './lib/debounce.js';
-import { parseEpisodeInput } from './lib/links.js';
-import { startEpisode } from './lib/start-episode.js';
+import { playOnMagic, startEpisode } from './lib/start-episode.js';
 import { decideStop, decideToggle } from './lib/toggle.js';
+import { SPEEDS, createSpeedBridge, formatSpeed } from './lib/speed.js';
+import { SLEEP_CHOICES, createSleepTimer } from './lib/sleep-timer.js';
+import { describeEpisode, describeMusic } from './lib/now-playing.js';
+import { icon } from './ui/icons.js';
+import { attachMenu } from './ui/menu.js';
+import { buildLibrary } from './ui/library.js';
+import { artTint } from './ui/tint.js';
 
 const $ = (id) => document.getElementById(id);
 const cap = (s) => s[0].toUpperCase() + s.slice(1);
@@ -72,7 +78,7 @@ function decideScreen() {
     }
     setNotice('');
     show('main');
-    return startMain({ auth, mainApi, magicApi, me });
+    return startMain();
   }
   refreshSetup();
   show('setup');
@@ -116,15 +122,21 @@ async function boot() {
 /* ---------- main view ---------- */
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const PODCAST_VOL_KEY = 'mw.podcastVolume';
-const STATE_POLL_MS = 10_000;
+const SPEED_KEY = 'mw.speed';
+const LAST_EPISODE_KEY = 'mw.lastEpisode';
+const MUSIC_POLL_MS = 5_000;
+const SAVE_EVERY_MS = 10_000;
+
+// Created before the player loads, so it hears the speed extension announce itself.
+const speed = createSpeedBridge({ rate: localStorage.getItem(SPEED_KEY) ?? 1 });
 
 const MAIN_TEMPLATE = `
-  <section id="player">
+  <section id="player" aria-label="Podcast">
     <div class="now">
       <div class="art" id="art"></div>
       <div class="meta">
         <div class="title" id="epTitle">Nothing playing yet</div>
-        <div class="show" id="epShow">Pick a show below, or take over what Spotify is playing.</div>
+        <div class="sub" id="epShow">Pick a show below, or play a podcast in Spotify and press Ctrl+Alt+P.</div>
       </div>
     </div>
     <div class="seek">
@@ -133,391 +145,457 @@ const MAIN_TEMPLATE = `
       <span class="time" id="tDur">0:00</span>
     </div>
     <div class="transport">
-      <button class="icon-btn" id="back15" aria-label="Back 15 seconds">&#8722;15</button>
-      <button class="play" id="play" aria-label="Play or pause">&#9654;</button>
-      <button class="icon-btn" id="fwd15" aria-label="Forward 15 seconds">+15</button>
-    </div>
-    <div class="mixer">
-      <div class="slider">
-        <span class="lbl">Podcast</span>
-        <input type="range" id="podVol" min="0" max="100" aria-label="Podcast volume">
-        <span class="val" id="podVolVal">70%</span>
-      </div>
-      <div class="slider">
-        <span class="lbl">Music</span>
-        <input type="range" id="musVol" min="0" max="100" value="50" aria-label="Music volume">
-        <span class="val" id="musVolVal">&mdash;</span>
-        <span class="hint" id="musHint" hidden>Play something in Spotify to control its volume here.</span>
+      <div class="pop start"><button class="speed-btn" id="speedBtn" disabled>1x</button></div>
+      <button class="icon-btn" id="back15" aria-label="Back 15 seconds">${icon('back15', 28)}</button>
+      <button class="play" id="play" aria-label="Play podcast and music">${icon('play', 22)}</button>
+      <button class="icon-btn" id="fwd15" aria-label="Forward 15 seconds">${icon('fwd15', 28)}</button>
+      <div class="pop end">
+        <button class="icon-btn" id="sleepBtn" aria-label="Sleep timer">${icon('moon', 20)}</button>
+        <span class="sleep-left" id="sleepLeft" aria-hidden="true"></span>
       </div>
     </div>
-    <div class="takeover-row">
-      <button class="btn" id="takeover">Take over</button>
-      <div class="status" id="status"></div>
+    <div class="vol">
+      <button class="icon-btn" id="podMute"></button>
+      <input type="range" id="podVol" min="0" max="100" aria-label="Podcast volume">
+      <span class="val" id="podVolVal">70%</span>
     </div>
   </section>
-  <nav id="tabs"></nav>
+  <section class="music" aria-label="Music in Spotify">
+    <div class="music-row">
+      <div class="cover" id="musArt">${icon('note', 20)}</div>
+      <div class="meta">
+        <div class="line1" id="musTitle">Nothing playing in Spotify</div>
+        <div class="sub" id="musSub">Play music in the Spotify app.</div>
+      </div>
+      <div class="music-ctl">
+        <button class="btn small" id="moveHere" hidden>Move here</button>
+        <button class="icon-btn" id="musPrev" aria-label="Previous track" disabled>${icon('prev', 16)}</button>
+        <button class="mini-play" id="musPlay" aria-label="Play music" disabled>${icon('play', 14)}</button>
+        <button class="icon-btn" id="musNext" aria-label="Next track" disabled>${icon('next', 16)}</button>
+      </div>
+    </div>
+    <div class="vol">
+      <button class="icon-btn" id="musMute"></button>
+      <input type="range" id="musVol" min="0" max="100" value="50" aria-label="Music volume" disabled>
+      <span class="val" id="musVolVal">–</span>
+    </div>
+  </section>
+  <nav id="tabs" aria-label="Find a podcast"></nav>
   <section id="list"></section>
+  <div id="toast" role="status" aria-live="polite" hidden></div>
 `;
 
 const fmtTime = (ms) => {
-  const total = Math.max(0, Math.round(ms / 1000));
-  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = String(total % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
 };
-const noneMessage = () => "Nothing to take over — Spotify isn't playing a podcast.";
-const takeoverError = (err) => (err?.status === 404
-  ? 'Could not reach the player. Try again in a moment.'
-  : `Take over failed: ${err?.message || 'unknown error'}`);
+
+/** Sliders show their filled part like Spotify's; CSS reads --fill. */
+function paintRange(range) {
+  const min = Number(range.min) || 0;
+  const max = Number(range.max) || 100;
+  const pct = max > min ? ((Number(range.value) - min) / (max - min)) * 100 : 0;
+  range.style.setProperty('--fill', `${pct}%`);
+}
+
+function readLastEpisode() {
+  try {
+    const ep = JSON.parse(localStorage.getItem(LAST_EPISODE_KEY));
+    return ep?.uri ? ep : null;
+  } catch {
+    return null;
+  }
+}
+
+const musicError = (err) => {
+  if (err?.status === 404) return 'Open Spotify and play something first.';
+  if (err?.status === 403) return 'Spotify didn’t allow that right now.';
+  return `Spotify didn’t respond: ${err?.message || 'unknown error'}`;
+};
+
+/** A speaker button that mutes its slider and brings the old level back. */
+function wireMute(btn, range, label) {
+  let before = 50;
+  const paint = () => {
+    const muted = Number(range.value) === 0;
+    btn.innerHTML = icon(muted ? 'muted' : 'volume', 18);
+    btn.setAttribute('aria-label', `${muted ? 'Unmute' : 'Mute'} ${label}`);
+    btn.disabled = range.disabled;
+  };
+  btn.onclick = () => {
+    const value = Number(range.value);
+    if (value > 0) before = value;
+    range.value = value > 0 ? 0 : before;
+    range.dispatchEvent(new Event('input'));
+    range.dispatchEvent(new Event('change'));
+  };
+  range.addEventListener('input', paint);
+  paint();
+  return paint;
+}
 
 async function startMain() {
   $('main').innerHTML = MAIN_TEMPLATE;
   const el = (id) => document.getElementById(id);
 
+  let toastTimer = null;
+  function toast(text, ms = 4000) {
+    const box = el('toast');
+    box.textContent = text;
+    box.hidden = false;
+    box.classList.remove('show');
+    void box.offsetWidth; // restart the entrance animation
+    box.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { box.hidden = true; }, ms);
+  }
+
+  const startVol = Number(localStorage.getItem(PODCAST_VOL_KEY) ?? 70);
+  el('podVol').value = startVol;
+  el('podVolVal').textContent = `${startVol}%`;
+  paintRange(el('podVol'));
+
   let player;
   try {
-    const startVol = Number(localStorage.getItem(PODCAST_VOL_KEY) ?? 70);
-    el('podVol').value = startVol;
-    el('podVolVal').textContent = `${startVol}%`;
     player = await createMagicPlayer({ getToken: () => auth.getAccessToken('magic'), volume: startVol / 100 });
   } catch (err) {
-    el('status').textContent = `Player error: ${err.message}`;
-    el('status').className = 'status bad';
+    el('epTitle').textContent = 'The player couldn’t start';
+    el('epShow').textContent = err.message;
     return;
   }
+  const { deviceId } = player;
 
-  const ctx = { auth, mainApi, magicApi, player, deviceId: player.deviceId };
+  /* ----- state ----- */
+  const playback = { loaded: false, positionMs: 0, durationMs: 0, paused: true, since: Date.now() };
+  let pending = readLastEpisode(); // last time's episode, shown until something else plays
+  let current = null; // the episode loaded in the player
+  let music = null; // what Spotify (main account) is playing
+  let lastMusicState = null;
+  let seeking = false;
+  let musicDragging = false;
+  let lastSavedAt = 0;
+  let shownArt = null;
+  let sleepChoice = null;
 
-  // status line: take-over messages are "sticky" for a few seconds over the poll's Spotify line
-  let statusStickyUntil = 0;
-  function setStatus(text, kind = '', stickyMs = 0) {
-    el('status').textContent = text;
-    el('status').className = `status ${kind}`.trim();
-    if (stickyMs) statusStickyUntil = Date.now() + stickyMs;
+  const positionNow = () => (playback.paused || !playback.loaded
+    ? playback.positionMs
+    : Math.min(playback.durationMs, playback.positionMs + (Date.now() - playback.since) * speed.rate));
+  const msLeft = () => Math.max(0, playback.durationMs - positionNow()) / speed.rate;
+  const podcastPlaying = () => playback.loaded && !playback.paused;
+
+  const sleepTimer = createSleepTimer({
+    onFire: () => {
+      sleepChoice = null;
+      stopBoth();
+      paintSleep();
+      toast('Sleep timer ended. Everything is paused.', 6000);
+    },
+  });
+
+  /* ----- podcast: now playing + seek ----- */
+  function showEpisode(ep) {
+    el('epTitle').textContent = ep.title || 'Playing';
+    el('epShow').textContent = ep.show || '';
+    if (ep.image === shownArt) return;
+    shownArt = ep.image;
+    el('art').style.backgroundImage = ep.image ? `url("${ep.image}")` : '';
+    artTint(ep.image).then((tint) => {
+      if (shownArt === ep.image) el('player').style.setProperty('--tint', tint || '#2a2a2a');
+    });
   }
 
-  /* ----- podcast transport + now playing ----- */
-  const playback = { positionMs: 0, durationMs: 0, paused: true, since: Date.now() };
-  let seeking = false;
+  function paintSeek(pos) {
+    el('seek').max = Math.max(1, playback.durationMs);
+    el('seek').value = pos;
+    el('tCur').textContent = fmtTime(pos);
+    el('tDur').textContent = fmtTime(playback.durationMs);
+    paintRange(el('seek'));
+  }
+
+  // The big button is the master: it shows "pause" while anything is playing.
+  function paintPlay() {
+    const anyPlaying = podcastPlaying() || Boolean(music?.playing);
+    el('play').innerHTML = icon(anyPlaying ? 'pause' : 'play', 22);
+    el('play').setAttribute('aria-label', anyPlaying ? 'Pause podcast and music' : 'Play podcast and music');
+  }
+
+  function saveLast(force = false) {
+    if (!current || (!force && Date.now() - lastSavedAt < SAVE_EVERY_MS)) return;
+    lastSavedAt = Date.now();
+    localStorage.setItem(LAST_EPISODE_KEY, JSON.stringify({ ...current, positionMs: positionNow() }));
+  }
+
+  if (pending) {
+    showEpisode(pending);
+    playback.durationMs = pending.durationMs;
+    playback.positionMs = pending.positionMs;
+    paintSeek(pending.positionMs);
+  }
 
   player.onState((state) => {
     if (!state) return;
-    const track = state.track_window?.current_track;
-    if (track) {
-      el('epTitle').textContent = track.name || 'Playing';
-      el('epShow').textContent = track.album?.name || track.artists?.map((a) => a.name).join(', ') || '';
-      const img = track.album?.images?.[0]?.url;
-      el('art').style.backgroundImage = img ? `url("${img}")` : '';
+    const ep = describeEpisode(state);
+    Object.assign(playback, {
+      loaded: Boolean(ep),
+      durationMs: state.duration || 0,
+      positionMs: state.position || 0,
+      paused: state.paused,
+      since: Date.now(),
+    });
+    if (ep) {
+      current = ep;
+      pending = null;
+      showEpisode(ep);
+      saveLast(true);
     }
-    playback.durationMs = state.duration || 0;
-    playback.positionMs = state.position || 0;
-    playback.paused = state.paused;
-    playback.since = Date.now();
-    el('play').innerHTML = state.paused ? '&#9654;' : '&#10073;&#10073;';
-    el('play').classList.toggle('on', !state.paused);
-    el('seek').disabled = !playback.durationMs;
-    el('tDur').textContent = fmtTime(playback.durationMs);
+    el('seek').disabled = !playback.loaded;
+    if (!seeking) paintSeek(positionNow());
+    sleepTimer.updateEpisode(msLeft(), podcastPlaying());
+    paintPlay();
   });
-  player.onError((_kind, message) => setStatus(message, 'bad', 6000));
+  player.onError((_kind, message) => toast(message, 6000));
+  window.addEventListener('pagehide', () => saveLast(true));
 
-  // Master play/pause: if anything is playing, pause it all; otherwise play both.
-  // The media keys reach this through the background helper (POST /toggle and
-  // /stop); the play button and the OS media controls call it directly.
-  let lastMusicState = null; // from the last poll, used if a fresh read fails
-  async function readSides() {
-    const [podState, musicState] = await Promise.all([
-      player.getState().catch(() => null),
-      mainApi.getPlaybackState().catch(() => lastMusicState),
-    ]);
-    return {
-      podcast: { loaded: Boolean(podState?.track_window?.current_track), playing: Boolean(podState && !podState.paused) },
-      music: { active: Boolean(musicState?.device && musicState?.item), playing: Boolean(musicState?.is_playing) },
-    };
-  }
-  async function applySides(plan) {
-    const jobs = [];
-    if (plan.podcast === 'pause') jobs.push(player.pause());
-    if (plan.podcast === 'resume') jobs.push(player.resume());
-    if (plan.music === 'pause') jobs.push(mainApi.pause());
-    if (plan.music === 'resume') jobs.push(mainApi.resume());
-    await Promise.allSettled(jobs);
-    setTimeout(pollMain, 700);
-  }
-  const toggleBoth = async () => applySides(decideToggle(await readSides()));
-  const stopBoth = async () => applySides(decideStop(await readSides()));
-  onToggle = () => toggleBoth();
-  onStop = () => stopBoth();
-  if ('mediaSession' in navigator) {
-    navigator.mediaSession.setActionHandler('play', () => toggleBoth());
-    navigator.mediaSession.setActionHandler('pause', () => toggleBoth());
-    navigator.mediaSession.setActionHandler('stop', () => stopBoth());
-  }
-
-  // smooth-ish seek bar between state events
   setInterval(() => {
-    if (seeking || !playback.durationMs) return;
-    const pos = playback.paused ? playback.positionMs : playback.positionMs + (Date.now() - playback.since);
-    const clamped = Math.min(pos, playback.durationMs);
-    el('seek').max = playback.durationMs;
-    el('seek').value = clamped;
-    el('tCur').textContent = fmtTime(clamped);
+    if (!seeking && playback.loaded) paintSeek(positionNow());
+    if (podcastPlaying()) saveLast();
+    paintSleep();
   }, 500);
 
-  el('play').onclick = () => toggleBoth();
   el('back15').onclick = () => player.skip(-15_000);
   el('fwd15').onclick = () => player.skip(15_000);
-  el('seek').oninput = () => { seeking = true; el('tCur').textContent = fmtTime(Number(el('seek').value)); };
-  el('seek').onchange = () => { player.seek(Number(el('seek').value)); seeking = false; };
+  el('seek').oninput = () => {
+    seeking = true;
+    el('tCur').textContent = fmtTime(Number(el('seek').value));
+    paintRange(el('seek'));
+  };
+  el('seek').onchange = () => {
+    player.seek(Number(el('seek').value));
+    seeking = false;
+  };
 
   /* ----- podcast volume ----- */
   el('podVol').oninput = (e) => {
     const v = Number(e.target.value);
     player.setVolume(v / 100);
     el('podVolVal').textContent = `${v}%`;
+    paintRange(e.target);
     localStorage.setItem(PODCAST_VOL_KEY, v);
   };
+  wireMute(el('podMute'), el('podVol'), 'podcast');
 
-  /* ----- music volume (main account via Web API) ----- */
-  let musicDragging = false;
+  /* ----- speed ----- */
+  const speedBtn = el('speedBtn');
+  function paintSpeed() {
+    speedBtn.textContent = formatSpeed(speed.rate);
+    speedBtn.classList.toggle('on', speed.rate !== 1);
+  }
+  function setSpeed(rate) {
+    playback.positionMs = positionNow();
+    playback.since = Date.now();
+    speed.setRate(rate);
+    localStorage.setItem(SPEED_KEY, String(speed.rate));
+    paintSpeed();
+    sleepTimer.updateEpisode(msLeft(), podcastPlaying());
+  }
+  paintSpeed();
+  speedBtn.title = 'To change speed, close this window and open it again with Ctrl+Alt+P.';
+  speed.onAvailable(() => {
+    speedBtn.disabled = false;
+    speedBtn.title = 'Playback speed';
+  });
+  attachMenu(speedBtn, {
+    getHeader: () => 'Playback speed',
+    getItems: () => SPEEDS.map((rate) => ({
+      label: formatSpeed(rate), selected: rate === speed.rate, onSelect: () => setSpeed(rate),
+    })),
+  });
+
+  /* ----- sleep timer ----- */
+  function paintSleep() {
+    const on = Boolean(sleepTimer.mode);
+    const minutesLeft = Math.ceil(sleepTimer.remainingMs() / 60000);
+    el('sleepBtn').classList.toggle('on', on);
+    el('sleepLeft').textContent = sleepTimer.mode === 'minutes' ? `${minutesLeft}m` : '';
+    el('sleepBtn').setAttribute('aria-label', !on ? 'Sleep timer'
+      : sleepTimer.mode === 'end' ? 'Sleep timer: end of episode' : `Sleep timer: ${minutesLeft} min left`);
+  }
+  function setSleep(choice) {
+    sleepChoice = choice;
+    if (choice.end) sleepTimer.setEndOfEpisode(msLeft(), podcastPlaying());
+    else sleepTimer.setMinutes(choice.minutes);
+    paintSleep();
+    toast(choice.end ? 'Sleep timer set for the end of this episode.' : `Sleep timer set for ${choice.label}.`);
+  }
+  attachMenu(el('sleepBtn'), {
+    align: 'right',
+    getHeader: () => {
+      if (sleepTimer.mode === 'minutes') return `Stops in ${fmtTime(sleepTimer.remainingMs())}`;
+      if (sleepTimer.mode === 'end') return 'Stops at the end of this episode';
+      return 'Sleep timer';
+    },
+    getItems: () => [
+      ...SLEEP_CHOICES.map((choice) => ({
+        label: choice.label, selected: choice === sleepChoice, onSelect: () => setSleep(choice),
+      })),
+      ...(sleepTimer.mode ? [{
+        label: 'Turn off timer',
+        onSelect: () => {
+          sleepTimer.clear();
+          sleepChoice = null;
+          paintSleep();
+          toast('Sleep timer turned off.');
+        },
+      }] : []),
+    ],
+  });
+
+  /* ----- music (main account, through the Web API) ----- */
   const pushMusicVolume = debounce((v) => { mainApi.setVolume(v).catch(() => {}); }, 250);
-  function setMusicEnabled(enabled, percent) {
-    el('musVol').disabled = !enabled;
-    el('musHint').hidden = enabled;
-    if (enabled && percent != null && !musicDragging) {
-      el('musVol').value = percent;
-      el('musVolVal').textContent = `${percent}%`;
-    } else if (!enabled) {
-      el('musVolVal').textContent = '—';
+  const paintMusicMute = wireMute(el('musMute'), el('musVol'), 'music');
+
+  function paintMusic(next) {
+    music = next;
+    el('musTitle').textContent = music ? music.title : 'Nothing playing in Spotify';
+    el('musSub').textContent = music ? music.subtitle : 'Play music in the Spotify app.';
+    el('musArt').style.backgroundImage = music?.image ? `url("${music.image}")` : '';
+    el('musArt').classList.toggle('has-art', Boolean(music?.image));
+    el('musPlay').innerHTML = icon(music?.playing ? 'pause' : 'play', 14);
+    el('musPlay').setAttribute('aria-label', music?.playing ? 'Pause music' : 'Play music');
+    for (const id of ['musPrev', 'musPlay', 'musNext']) el(id).disabled = !music;
+    el('musPrev').hidden = Boolean(music?.isEpisode);
+    el('musNext').hidden = Boolean(music?.isEpisode);
+    el('moveHere').hidden = !music?.isEpisode;
+    const range = el('musVol');
+    range.disabled = !music || music.volume === null;
+    if (range.disabled) {
+      el('musVolVal').textContent = '–';
+    } else if (!musicDragging) {
+      range.value = music.volume;
+      el('musVolVal').textContent = `${music.volume}%`;
+    }
+    paintRange(range);
+    paintMusicMute();
+    paintPlay();
+  }
+
+  async function pollMain() {
+    if (document.visibilityState !== 'visible') return;
+    try {
+      lastMusicState = await mainApi.getPlaybackState();
+      paintMusic(describeMusic(lastMusicState));
+    } catch {
+      // keep showing the last known state; the next poll tries again
     }
   }
+
   el('musVol').oninput = (e) => {
     musicDragging = true;
     const v = Number(e.target.value);
     el('musVolVal').textContent = `${v}%`;
+    paintRange(e.target);
     pushMusicVolume(v);
   };
-  el('musVol').onchange = () => { pushMusicVolume.flush(); musicDragging = false; };
+  el('musVol').onchange = () => {
+    pushMusicVolume.flush();
+    musicDragging = false;
+  };
 
-  /* ----- main-account poll: music slider + Spotify now line ----- */
-  async function pollMain() {
-    if (document.visibilityState !== 'visible') return;
+  async function musicAction(call, optimistic) {
+    if (optimistic && music) paintMusic({ ...music, ...optimistic });
     try {
-      const state = await mainApi.getPlaybackState();
-      lastMusicState = state;
-      const device = state?.device;
-      setMusicEnabled(Boolean(device), device?.volume_percent);
-      if (Date.now() > statusStickyUntil) {
-        const track = state?.item;
-        setStatus(track ? `Spotify: ${track.name}` : '');
-      }
-    } catch {
-      setMusicEnabled(false);
+      await call();
+    } catch (err) {
+      toast(musicError(err));
+    }
+    setTimeout(pollMain, 600);
+  }
+  el('musPlay').onclick = () => (music?.playing
+    ? musicAction(() => mainApi.pause(), { playing: false })
+    : musicAction(() => mainApi.resume(), { playing: true }));
+  el('musPrev').onclick = () => musicAction(() => mainApi.previous());
+  el('musNext').onclick = () => musicAction(() => mainApi.next());
+  el('moveHere').onclick = () => doTakeover(true);
+
+  pollMain();
+  setInterval(pollMain, MUSIC_POLL_MS);
+  document.addEventListener('visibilitychange', pollMain);
+
+  /* ----- master play/pause and the media keys ----- */
+  // If anything is playing, pause it all; otherwise play both. The media keys reach
+  // this through the background helper (POST /toggle and /stop); the big play
+  // button and the OS media controls call it directly.
+  async function readSides() {
+    const [podState, musicState] = await Promise.all([
+      player.getState().catch(() => null),
+      mainApi.getPlaybackState().catch(() => lastMusicState),
+    ]);
+    const inPlayer = Boolean(podState?.track_window?.current_track);
+    return {
+      podcast: { loaded: inPlayer || Boolean(pending), playing: inPlayer && !podState.paused },
+      music: { active: Boolean(musicState?.device && musicState?.item), playing: Boolean(musicState?.is_playing) },
+    };
+  }
+
+  async function resumePodcast() {
+    if (playback.loaded || !pending) return player.resume();
+    const ep = pending; // continue last time's episode where it stopped
+    try {
+      await playOnMagic({ magicApi, deviceId, uri: ep.uri, positionMs: ep.positionMs, wait: sleep });
+    } catch (err) {
+      toast(`Couldn’t continue “${ep.title}”: ${err.message}`, 6000);
     }
   }
-  pollMain();
-  setInterval(pollMain, STATE_POLL_MS);
 
-  /* ----- take over + summon ----- */
+  async function applySides(plan) {
+    const jobs = [];
+    if (plan.podcast === 'pause') jobs.push(player.pause());
+    if (plan.podcast === 'resume') jobs.push(resumePodcast());
+    if (plan.music === 'pause') jobs.push(mainApi.pause());
+    if (plan.music === 'resume') jobs.push(mainApi.resume());
+    await Promise.allSettled(jobs);
+    setTimeout(pollMain, 700);
+  }
+
+  const toggleBoth = async () => applySides(decideToggle(await readSides()));
+  const stopBoth = async () => applySides(decideStop(await readSides()));
+  onToggle = () => toggleBoth();
+  onStop = () => stopBoth();
+  el('play').onclick = () => toggleBoth();
+  if ('mediaSession' in navigator) {
+    navigator.mediaSession.setActionHandler('play', () => toggleBoth());
+    navigator.mediaSession.setActionHandler('pause', () => toggleBoth());
+    navigator.mediaSession.setActionHandler('stop', () => stopBoth());
+  }
+
+  /* ----- take over + starting episodes ----- */
   async function doTakeover(loud) {
     try {
-      const decision = await runTakeover({ mainApi, magicApi, deviceId: ctx.deviceId, wait: sleep });
-      if (decision.action === 'takeover') {
-        setStatus(`Moved “${decision.title}” here — Spotify is free for music.`, 'good', 8000);
-      } else if (loud) {
-        setStatus(noneMessage(), '', 6000);
-      }
+      const decision = await runTakeover({ mainApi, magicApi, deviceId, wait: sleep });
+      if (decision.action === 'takeover') toast(`Moved “${decision.title}” here. Spotify is free for music.`, 5000);
+      else if (loud) toast('Spotify isn’t playing a podcast right now.');
     } catch (err) {
-      setStatus(takeoverError(err), 'bad', 8000);
+      toast(err?.status === 404
+        ? 'Couldn’t reach the player. Try again in a moment.'
+        : `Couldn’t move it here: ${err?.message || 'unknown error'}`, 6000);
     }
+    setTimeout(pollMain, 700);
   }
-  el('takeover').onclick = () => doTakeover(true);
-
   onSummon = () => doTakeover(false);
 
-  async function playEpisodeUri(uri, label) {
-    setStatus(`Starting ${label || 'episode'}…`);
+  async function playEpisodeUri(uri) {
     try {
-      await startEpisode({ mainApi, magicApi, deviceId: ctx.deviceId, episodeUri: uri, wait: sleep });
+      await startEpisode({ mainApi, magicApi, deviceId, episodeUri: uri, wait: sleep });
     } catch (err) {
-      setStatus(`Couldn't play that: ${err.message}`, 'bad', 8000);
+      toast(`Couldn’t play that: ${err.message}`, 6000);
     }
   }
-  ctx.playEpisodeUri = playEpisodeUri;
 
-  buildLibrary(ctx);
+  buildLibrary({ mainApi, magicApi, playEpisodeUri });
   await doTakeover(false); // on open, grab a podcast the main account is already playing
-}
-
-/* ---------- Your shows / Search / Link ---------- */
-const TABS = [['shows', 'Your shows'], ['search', 'Search'], ['link', 'Link']];
-
-const fmtDuration = (ms) => {
-  const min = Math.round(ms / 60000);
-  return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${min % 60} min`;
-};
-const imageUrl = (item) => item?.images?.[0]?.url || '';
-
-function listItem({ img, l1, l2, onClick }) {
-  const btn = document.createElement('button');
-  btn.className = 'list-item';
-  btn.innerHTML = `<div class="thumb"></div><div class="lines"><div class="l1"></div><div class="l2"></div></div>`;
-  if (img) btn.querySelector('.thumb').style.backgroundImage = `url("${img}")`;
-  btn.querySelector('.l1').textContent = l1;
-  btn.querySelector('.l2').textContent = l2 || '';
-  btn.onclick = onClick;
-  return btn;
-}
-
-function buildLibrary(ctx) {
-  const tabsEl = document.getElementById('tabs');
-  const listEl = document.getElementById('list');
-  let active = 'shows';
-  let savedShows = null; // cached for the window's life
-
-  tabsEl.innerHTML = '';
-  for (const [key, label] of TABS) {
-    const btn = document.createElement('button');
-    btn.className = 'tab';
-    btn.textContent = label;
-    btn.onclick = () => { active = key; render(); };
-    tabsEl.append(btn);
-  }
-
-  const clear = () => { listEl.innerHTML = ''; };
-  const message = (text) => {
-    const div = document.createElement('div');
-    div.className = 'list-empty';
-    div.textContent = text;
-    listEl.append(div);
-  };
-  const play = (ep) => ctx.playEpisodeUri(ep.uri, ep.name);
-
-  function showEpisodes(show, episodes, backTo) {
-    clear();
-    const back = document.createElement('button');
-    back.className = 'back';
-    back.textContent = '‹ Back';
-    back.onclick = backTo;
-    listEl.append(back);
-    if (!episodes.length) return message('No episodes here.');
-    for (const ep of episodes) {
-      listEl.append(listItem({
-        img: imageUrl(ep) || imageUrl(show),
-        l1: ep.name,
-        l2: `${ep.release_date || ''}${ep.duration_ms ? ` · ${fmtDuration(ep.duration_ms)}` : ''}`,
-        onClick: () => play(ep),
-      }));
-    }
-  }
-
-  async function openShow(show, backTo) {
-    clear();
-    message('Loading episodes…');
-    try {
-      const episodes = await ctx.mainApi.getShowEpisodes(show.id);
-      showEpisodes(show, episodes, backTo);
-    } catch {
-      clear();
-      message('Could not load episodes.');
-    }
-  }
-
-  async function renderShows() {
-    clear();
-    message('Loading your shows…');
-    try {
-      if (!savedShows) savedShows = await ctx.mainApi.getSavedShows();
-    } catch {
-      clear();
-      return message('Could not load your shows.');
-    }
-    clear();
-    if (!savedShows.length) return message('No saved shows on your main account yet.');
-    for (const show of savedShows) {
-      listEl.append(listItem({
-        img: imageUrl(show),
-        l1: show.name,
-        l2: show.publisher || '',
-        onClick: () => openShow(show, renderShows),
-      }));
-    }
-  }
-
-  function renderSearch() {
-    clear();
-    const input = document.createElement('input');
-    input.className = 'text-input';
-    input.type = 'search';
-    input.placeholder = 'Search podcasts and episodes';
-    input.setAttribute('aria-label', 'Search');
-    const results = document.createElement('div');
-    results.style.marginTop = '10px';
-    listEl.append(input, results);
-
-    const run = debounce(async (query) => {
-      if (!query.trim()) { results.innerHTML = ''; return; }
-      try {
-        const { shows, episodes } = await ctx.magicApi.search(query);
-        results.innerHTML = '';
-        if (!shows.length && !episodes.length) {
-          const none = document.createElement('div');
-          none.className = 'list-empty';
-          none.textContent = 'Nothing found.';
-          return results.append(none);
-        }
-        for (const show of shows) {
-          results.append(listItem({ img: imageUrl(show), l1: show.name, l2: show.publisher || 'Show',
-            onClick: () => openShow(show, renderSearch) }));
-        }
-        for (const ep of episodes) {
-          results.append(listItem({ img: imageUrl(ep), l1: ep.name, l2: fmtDuration(ep.duration_ms || 0),
-            onClick: () => play(ep) }));
-        }
-      } catch {
-        results.innerHTML = '<div class="list-empty">Search failed. Try again.</div>';
-      }
-    }, 400);
-
-    input.oninput = () => run(input.value);
-    input.focus();
-  }
-
-  function renderLink() {
-    clear();
-    const input = document.createElement('input');
-    input.className = 'text-input';
-    input.type = 'text';
-    input.placeholder = 'Paste a Spotify episode link';
-    input.setAttribute('aria-label', 'Episode link');
-    const go = document.createElement('button');
-    go.className = 'btn primary';
-    go.textContent = 'Play';
-    const row = document.createElement('div');
-    row.className = 'row';
-    row.style.gap = '8px';
-    row.append(input, go);
-    const note = document.createElement('div');
-    note.className = 'list-empty';
-    note.style.textAlign = 'left';
-    note.textContent = 'Opens any episode, even one that isn’t in your shows.';
-    listEl.append(row, note);
-
-    const submit = () => {
-      const uri = parseEpisodeInput(input.value);
-      if (!uri) { note.textContent = 'Paste a full open.spotify.com/episode/… link.'; return; }
-      note.textContent = '';
-      ctx.playEpisodeUri(uri);
-    };
-    go.onclick = submit;
-    input.onkeydown = (e) => { if (e.key === 'Enter') submit(); };
-  }
-
-  function render() {
-    [...tabsEl.children].forEach((btn, i) => btn.setAttribute('aria-selected', String(TABS[i][0] === active)));
-    if (active === 'shows') return renderShows();
-    if (active === 'search') return renderSearch();
-    return renderLink();
-  }
-
-  render();
 }
 
 boot();
