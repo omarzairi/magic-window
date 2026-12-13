@@ -111,6 +111,18 @@ test('toggle reaches connected event clients', async () => {
   }
 });
 
+test('stop reaches connected event clients', async () => {
+  const stream = await openEvents();
+  try {
+    const res = await request('POST', '/stop');
+    assert.equal(res.status, 200);
+    assert.deepEqual(JSON.parse(res.body), { delivered: 1 });
+    await waitFor(() => stream.text.includes('event: stop\n'));
+  } finally {
+    stream.req.destroy();
+  }
+});
+
 test('health counts open event streams and forgets closed ones', async () => {
   const stream = await openEvents();
   assert.equal((await getJson('/health')).clients, 1);

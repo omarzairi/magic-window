@@ -36,11 +36,10 @@ export function createServer({ rootDir, hub }) {
       hub.add(res);
       return;
     }
-    if (req.method === 'POST' && pathname === '/summon') {
-      return sendJson(res, 200, { delivered: hub.broadcast('summon') });
-    }
-    if (req.method === 'POST' && pathname === '/toggle') {
-      return sendJson(res, 200, { delivered: hub.broadcast('toggle') });
+    // Commands from the launcher and the media-key helper, relayed to open windows.
+    const command = { '/summon': 'summon', '/toggle': 'toggle', '/stop': 'stop' }[pathname];
+    if (req.method === 'POST' && command) {
+      return sendJson(res, 200, { delivered: hub.broadcast(command) });
     }
     if (req.method !== 'GET') {
       res.writeHead(405, { allow: 'GET' });
