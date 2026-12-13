@@ -39,6 +39,9 @@ export function createServer({ rootDir, hub }) {
     if (req.method === 'POST' && pathname === '/summon') {
       return sendJson(res, 200, { delivered: hub.broadcast('summon') });
     }
+    if (req.method === 'POST' && pathname === '/toggle') {
+      return sendJson(res, 200, { delivered: hub.broadcast('toggle') });
+    }
     if (req.method !== 'GET') {
       res.writeHead(405, { allow: 'GET' });
       return res.end();
