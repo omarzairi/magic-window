@@ -282,6 +282,7 @@ input[type=range]:disabled::-webkit-slider-thumb { opacity: 0; }
 }
 .searchbar .clear:hover { color: var(--text); background: var(--chip); }
 .chips { display: flex; gap: 8px; }
+.chips.shelf { padding: 0 8px 8px; }
 .results { transition: opacity 0.15s ease; }
 .results.loading { opacity: 0.55; }
 

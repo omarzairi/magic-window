@@ -126,6 +126,7 @@ const SPEED_KEY = 'mw.speed';
 const LAST_EPISODE_KEY = 'mw.lastEpisode';
 const MUSIC_POLL_MS = 5_000;
 const SAVE_EVERY_MS = 10_000;
+const CHAPTERS_AHEAD = 50; // chapters handed to Spotify at once, counting the one that starts
 
 // Created before the player loads, so it hears the speed extension announce itself.
 const speed = createSpeedBridge({ rate: localStorage.getItem(SPEED_KEY) ?? 1 });
@@ -594,7 +595,19 @@ async function startMain() {
     }
   }
 
-  buildLibrary({ mainApi, magicApi, playEpisodeUri });
+  // Spotify plays the chapters after this one by itself, so a book keeps going.
+  async function playChapter({ book, chapters, index }) {
+    const then = chapters.slice(index + 1, index + CHAPTERS_AHEAD).map((ch) => ch.uri);
+    try {
+      await startEpisode({ mainApi, magicApi, deviceId, episodeUri: chapters[index].uri, kind: 'chapter', then, wait: sleep });
+    } catch (err) {
+      toast(err?.status === 403
+        ? `Spotify won’t play “${book.name}” on the second account. Audiobooks need a Premium plan in a country that sells them.`
+        : `Couldn’t play that: ${err.message}`, 7000);
+    }
+  }
+
+  buildLibrary({ mainApi, magicApi, playEpisodeUri, playChapter });
   await doTakeover(false); // on open, grab a podcast the main account is already playing
 }
 

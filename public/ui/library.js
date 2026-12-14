@@ -4,8 +4,9 @@ import { STALE, latestOnly } from '../lib/latest.js';
 import { pickImage } from '../lib/now-playing.js';
 import { icon } from './icons.js';
 
-const TABS = [['shows', 'Your shows'], ['search', 'Search'], ['link', 'Link']];
-const FILTERS = [['all', 'All'], ['shows', 'Podcasts'], ['episodes', 'Episodes']];
+const TABS = [['library', 'Library'], ['search', 'Search'], ['link', 'Link']];
+const SHELVES = [['shows', 'Podcasts'], ['books', 'Audiobooks']];
+const FILTERS = [['all', 'All'], ['shows', 'Podcasts'], ['books', 'Audiobooks'], ['episodes', 'Episodes']];
 const THUMB_PX = 96;
 const SEARCH_DELAY_MS = 220;
 
@@ -24,14 +25,18 @@ function fmtDate(iso) {
     : { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
-/** "Mar 3 · 45 min", or how much is left / "Played" when the episode was started. */
-function episodeLine(ep) {
+/** "45 min", or how much is left / "Played" once it was started. */
+function lengthLine(ep) {
   const resume = ep.resume_point;
-  let length = ep.duration_ms ? fmtMinutes(ep.duration_ms) : '';
-  if (resume?.fully_played) length = 'Played';
-  else if (resume?.resume_position_ms > 0 && ep.duration_ms) length = `${fmtMinutes(ep.duration_ms - resume.resume_position_ms)} left`;
-  return [fmtDate(ep.release_date), length].filter(Boolean).join(' · ');
+  if (resume?.fully_played) return 'Played';
+  if (resume?.resume_position_ms > 0 && ep.duration_ms) return `${fmtMinutes(ep.duration_ms - resume.resume_position_ms)} left`;
+  return ep.duration_ms ? fmtMinutes(ep.duration_ms) : '';
 }
+
+/** "Mar 3 · 45 min" */
+const episodeLine = (ep) => [fmtDate(ep.release_date), lengthLine(ep)].filter(Boolean).join(' · ');
+
+const names = (people) => (people || []).map((p) => p.name).filter(Boolean).join(', ');
 
 const episodeProgress = (ep) => {
   const resume = ep.resume_point;
@@ -65,11 +70,13 @@ function note(text) {
 }
 
 /** The "Your shows / Search / Link" area under the player. */
-export function buildLibrary({ mainApi, magicApi, playEpisodeUri }) {
+export function buildLibrary({ mainApi, magicApi, playEpisodeUri, playChapter }) {
   const tabsEl = document.getElementById('tabs');
   const listEl = document.getElementById('list');
-  let active = 'shows';
+  let active = 'library';
+  let shelf = 'shows';
   let savedShows = null; // cached for the window's life
+  let savedBooks = null;
   const search = { query: '', data: null, filter: 'all', failed: false };
   const runSearch = latestOnly();
 
@@ -98,14 +105,47 @@ export function buildLibrary({ mainApi, magicApi, playEpisodeUri }) {
     onClick: () => openShow(show, backTo),
   });
 
-  async function openShow(show, backTo) {
-    clear();
+  const bookItem = (book, backTo) => listItem({
+    img: pickImage(book.images, THUMB_PX),
+    l1: book.name,
+    l2: ['Audiobook', names(book.authors)].filter(Boolean).join(' · '),
+    onClick: () => openBook(book, backTo),
+  });
+
+  function backRow(title, backTo) {
     const head = document.createElement('div');
     head.className = 'back-row';
     head.innerHTML = `<button class="round-btn" aria-label="Back">${icon('chevronLeft', 18)}</button><div class="back-title"></div>`;
-    head.querySelector('.back-title').textContent = show.name;
+    head.querySelector('.back-title').textContent = title;
     head.querySelector('button').onclick = backTo;
-    listEl.append(head, note('Loading episodes…'));
+    return head;
+  }
+
+  async function openBook(book, backTo) {
+    clear();
+    listEl.append(backRow(book.name, backTo), note('Loading chapters…'));
+    let chapters;
+    try {
+      chapters = await mainApi.getAudiobookChapters(book.id);
+    } catch {
+      listEl.lastChild.replaceWith(note('Could not load chapters. Check your connection and try again.'));
+      return;
+    }
+    listEl.lastChild.remove();
+    if (!chapters.length) return listEl.append(note('This audiobook has no chapters you can play here.'));
+    const fallback = pickImage(book.images, THUMB_PX);
+    chapters.forEach((ch, index) => listEl.append(listItem({
+      img: pickImage(ch.images, THUMB_PX) || fallback,
+      l1: ch.name,
+      l2: lengthLine(ch),
+      progress: episodeProgress(ch),
+      onClick: () => playChapter({ book, chapters, index }),
+    })));
+  }
+
+  async function openShow(show, backTo) {
+    clear();
+    listEl.append(backRow(show.name, backTo), note('Loading episodes…'));
     let episodes;
     try {
       episodes = await mainApi.getShowEpisodes(show.id);
@@ -119,18 +159,44 @@ export function buildLibrary({ mainApi, magicApi, playEpisodeUri }) {
     for (const ep of episodes) listEl.append(episodeItem(ep, fallback));
   }
 
-  async function renderShows() {
-    clear();
-    listEl.append(note('Loading your shows…'));
-    try {
-      if (!savedShows) savedShows = await mainApi.getSavedShows();
-    } catch {
-      clear();
-      return listEl.append(note('Could not load your shows. Check your connection and try again.'));
+  function shelfChips() {
+    const chips = document.createElement('div');
+    chips.className = 'chips shelf';
+    chips.setAttribute('role', 'group');
+    chips.setAttribute('aria-label', 'Show');
+    for (const [key, label] of SHELVES) {
+      const chip = document.createElement('button');
+      chip.className = 'chip';
+      chip.textContent = label;
+      chip.setAttribute('aria-pressed', String(key === shelf));
+      chip.onclick = () => { shelf = key; renderLibrary(); };
+      chips.append(chip);
     }
+    return chips;
+  }
+
+  async function renderLibrary() {
     clear();
+    const books = shelf === 'books';
+    listEl.append(shelfChips(), note(books ? 'Loading your audiobooks…' : 'Loading your shows…'));
+    try {
+      if (books && !savedBooks) savedBooks = await mainApi.getSavedAudiobooks();
+      if (!books && !savedShows) savedShows = await mainApi.getSavedShows();
+    } catch {
+      listEl.lastChild.replaceWith(note(books
+        ? 'Could not load your audiobooks. Check your connection and try again.'
+        : 'Could not load your shows. Check your connection and try again.'));
+      return;
+    }
+    if (shelf !== (books ? 'books' : 'shows')) return; // switched while loading
+    listEl.lastChild.remove();
+    if (books) {
+      if (!savedBooks.length) return listEl.append(note('Save an audiobook in Spotify and it shows up here. Spotify sells audiobooks in some countries only.'));
+      for (const book of savedBooks) listEl.append(bookItem(book, renderLibrary));
+      return;
+    }
     if (!savedShows.length) return listEl.append(note('Follow a podcast in Spotify and it shows up here.'));
-    for (const show of savedShows) listEl.append(showItem(show, renderShows));
+    for (const show of savedShows) listEl.append(showItem(show, renderLibrary));
   }
 
   function renderSearch() {
@@ -139,7 +205,7 @@ export function buildLibrary({ mainApi, magicApi, playEpisodeUri }) {
     head.className = 'search-head';
     head.innerHTML = `
       <label class="searchbar">${icon('search', 18)}
-        <input type="text" placeholder="What do you want to listen to?" aria-label="Search podcasts and episodes"
+        <input type="text" placeholder="What do you want to listen to?" aria-label="Search podcasts, episodes and audiobooks"
           autocomplete="off" spellcheck="false" enterkeyhint="search">
         <button class="clear" type="button" aria-label="Clear search" hidden>${icon('close', 16)}</button>
       </label>
@@ -173,18 +239,27 @@ export function buildLibrary({ mainApi, magicApi, playEpisodeUri }) {
 
     function paint() {
       results.innerHTML = '';
-      const hasResults = Boolean(search.data && (search.data.shows.length || search.data.episodes.length));
+      const hasResults = Boolean(search.data
+        && (search.data.shows.length || search.data.episodes.length || search.data.audiobooks.length));
       chips.hidden = !hasResults;
       for (const chip of chips.children) chip.setAttribute('aria-pressed', String(chip.dataset.key === search.filter));
-      if (!search.query.trim()) return results.append(note('Find any podcast or episode and play it here.'));
+      if (!search.query.trim()) return results.append(note('Find any podcast, episode or audiobook and play it here.'));
       if (search.failed) return results.append(note('Search failed. Check your connection and try again.'));
       if (!search.data) return;
       if (!hasResults) return results.append(note(`No results for “${search.query.trim()}”.`));
-      const { shows, episodes } = search.data;
-      if (search.filter !== 'episodes') {
-        section('Podcasts', search.filter === 'all' ? shows.slice(0, 4) : shows, (show) => showItem(show, renderSearch));
+      const { shows, episodes, audiobooks } = search.data;
+      const all = search.filter === 'all';
+      if (all || search.filter === 'shows') {
+        section('Podcasts', all ? shows.slice(0, 4) : shows, (show) => showItem(show, renderSearch));
       }
-      if (search.filter !== 'shows') section('Episodes', episodes, (ep) => episodeItem(ep));
+      if (all || search.filter === 'books') {
+        section('Audiobooks', all ? audiobooks.slice(0, 3) : audiobooks, (book) => bookItem(book, renderSearch));
+      }
+      if (all || search.filter === 'episodes') section('Episodes', episodes, (ep) => episodeItem(ep));
+      if (!results.children.length) {
+        const kind = FILTERS.find(([key]) => key === search.filter)[1].toLowerCase();
+        results.append(note(`No ${kind} for “${search.query.trim()}”.`));
+      }
     }
 
     const fetchResults = debounce(async () => {
@@ -251,7 +326,7 @@ export function buildLibrary({ mainApi, magicApi, playEpisodeUri }) {
 
   function render() {
     [...tabsEl.children].forEach((btn, i) => btn.setAttribute('aria-selected', String(TABS[i][0] === active)));
-    if (active === 'shows') return renderShows();
+    if (active === 'library') return renderLibrary();
     if (active === 'search') return renderSearch();
     return renderLink();
   }
