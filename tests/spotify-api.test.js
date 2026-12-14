@@ -108,6 +108,43 @@ test('search encodes the query and drops null items', async () => {
     shows: { items: [{ id: 's1' }, null] },
     episodes: { items: [null, { id: 'e1' }] },
   }));
-  assert.deepEqual(await api.search('rock & roll'), { shows: [{ id: 's1' }], episodes: [{ id: 'e1' }] });
-  assert.equal(fetch.calls[0].url, `${BASE}/search?q=rock+%26+roll&type=show%2Cepisode&limit=10&market=from_token`);
+  assert.deepEqual(await api.search('rock & roll'), { shows: [{ id: 's1' }], episodes: [{ id: 'e1' }], audiobooks: [] });
+  assert.equal(fetch.calls[0].url, `${BASE}/search?q=rock+%26+roll&type=show%2Cepisode%2Caudiobook&limit=10&market=from_token`);
+});
+
+test('play sends a list of uris so the rest of a book follows', async () => {
+  const { api, fetch } = apiWith(() => jsonResponse(204));
+  await api.play('dev', ['spotify:episode:c1', 'spotify:episode:c2'], 0);
+  assert.deepEqual(JSON.parse(fetch.calls[0].init.body).uris, ['spotify:episode:c1', 'spotify:episode:c2']);
+});
+
+test('getSavedAudiobooks reads the library and unwraps wrapped items', async () => {
+  const { api, fetch } = apiWith(() => jsonResponse(200, { items: [{ id: 'b1' }, { audiobook: { id: 'b2' } }, null] }));
+  assert.deepEqual(await api.getSavedAudiobooks(), [{ id: 'b1' }, { id: 'b2' }]);
+  assert.equal(fetch.calls[0].url, `${BASE}/me/audiobooks?limit=50`);
+});
+
+test('getAudiobookChapters follows pages until the last one', async () => {
+  const { api, fetch } = apiWith((url) => jsonResponse(200, url.includes('offset=0')
+    ? { items: [{ id: 'c1' }, null], next: `${BASE}/audiobooks/b1/chapters?offset=50` }
+    : { items: [{ id: 'c2' }], next: null }));
+  assert.deepEqual(await api.getAudiobookChapters('b1'), [{ id: 'c1' }, { id: 'c2' }]);
+  assert.deepEqual(fetch.calls.map((c) => c.url), [
+    `${BASE}/audiobooks/b1/chapters?limit=50&offset=0&market=from_token`,
+    `${BASE}/audiobooks/b1/chapters?limit=50&offset=50&market=from_token`,
+  ]);
+});
+
+test('getChapter uses the token market', async () => {
+  const { api, fetch } = apiWith(() => jsonResponse(200, { id: 'c9' }));
+  assert.deepEqual(await api.getChapter('c9'), { id: 'c9' });
+  assert.equal(fetch.calls[0].url, `${BASE}/chapters/c9?market=from_token`);
+});
+
+test('search also finds audiobooks', async () => {
+  const { api, fetch } = apiWith(() => jsonResponse(200, {
+    shows: { items: [] }, episodes: { items: [] }, audiobooks: { items: [{ id: 'b1' }, null] },
+  }));
+  assert.deepEqual((await api.search('dune')).audiobooks, [{ id: 'b1' }]);
+  assert.equal(fetch.calls[0].url, `${BASE}/search?q=dune&type=show%2Cepisode%2Caudiobook&limit=10&market=from_token`);
 });

@@ -11,6 +11,8 @@ export class ApiError extends Error {
 
 const withoutNulls = (items = []) => items.filter(Boolean);
 const clampPercent = (value) => Math.min(100, Math.max(0, Math.round(value)));
+const CHAPTER_PAGE = 50; // the most Spotify returns per page
+const MAX_CHAPTERS = 500;
 
 /** Spotify Web API calls for one account. getToken() supplies a fresh access token. */
 export function createApi({ getToken, fetchImpl = fetch }) {
@@ -50,9 +52,10 @@ export function createApi({ getToken, fetchImpl = fetch }) {
     next: () => request('POST', '/me/player/next'),
     previous: () => request('POST', '/me/player/previous'),
     setVolume: (percent) => request('PUT', '/me/player/volume', { query: { volume_percent: clampPercent(percent) } }),
-    play: (deviceId, uri, positionMs) => request('PUT', '/me/player/play', {
+    /** Play one uri, or a list Spotify plays in order (the rest of a book). */
+    play: (deviceId, uris, positionMs) => request('PUT', '/me/player/play', {
       query: { device_id: deviceId },
-      body: { uris: [uri], position_ms: Math.max(0, Math.round(positionMs)) },
+      body: { uris: [uris].flat(), position_ms: Math.max(0, Math.round(positionMs)) },
     }),
     getSavedShows: async () => {
       const data = await request('GET', '/me/shows', { query: { limit: 50 } });
@@ -62,10 +65,30 @@ export function createApi({ getToken, fetchImpl = fetch }) {
       const data = await request('GET', `/shows/${encodeURIComponent(showId)}/episodes`, { query: { limit: 50, market: 'from_token' } });
       return withoutNulls(data?.items);
     },
+    getSavedAudiobooks: async () => {
+      const data = await request('GET', '/me/audiobooks', { query: { limit: 50 } });
+      return withoutNulls(data?.items).map((item) => item.audiobook || item);
+    },
+    getAudiobookChapters: async (bookId) => {
+      const chapters = [];
+      for (let offset = 0; offset < MAX_CHAPTERS; offset += CHAPTER_PAGE) {
+        const data = await request('GET', `/audiobooks/${encodeURIComponent(bookId)}/chapters`, {
+          query: { limit: CHAPTER_PAGE, offset, market: 'from_token' },
+        });
+        chapters.push(...withoutNulls(data?.items));
+        if (!data?.next) break;
+      }
+      return chapters;
+    },
+    getChapter: (id) => request('GET', `/chapters/${encodeURIComponent(id)}`, { query: { market: 'from_token' } }),
     getEpisode: (id) => request('GET', `/episodes/${encodeURIComponent(id)}`, { query: { market: 'from_token' } }),
     search: async (query) => {
-      const data = await request('GET', '/search', { query: { q: query, type: 'show,episode', limit: 10, market: 'from_token' } });
-      return { shows: withoutNulls(data?.shows?.items), episodes: withoutNulls(data?.episodes?.items) };
+      const data = await request('GET', '/search', { query: { q: query, type: 'show,episode,audiobook', limit: 10, market: 'from_token' } });
+      return {
+        shows: withoutNulls(data?.shows?.items),
+        episodes: withoutNulls(data?.episodes?.items),
+        audiobooks: withoutNulls(data?.audiobooks?.items),
+      };
     },
   };
 }
