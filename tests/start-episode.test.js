@@ -71,3 +71,25 @@ test('playOnMagic does not retry other errors', async () => {
   assert.equal(magicApi.calls.length, 1);
   assert.deepEqual(wait.waits, []);
 });
+
+test('startEpisode reads a chapter resume point and queues the chapters after it', async () => {
+  const lookups = [];
+  const chapterApi = (who, ms) => ({
+    getEpisode: async () => { throw new Error('chapters are not episodes'); },
+    getChapter: async (id) => {
+      lookups.push([who, id]);
+      return { resume_point: { fully_played: false, resume_position_ms: ms } };
+    },
+  });
+  const mainApi = chapterApi('main', 90_000);
+  const magicApi = { ...recordingPlayer([]), ...chapterApi('magic', 3000) };
+
+  const result = await startEpisode({
+    mainApi, magicApi, deviceId: 'dev', episodeUri: URI, kind: 'chapter',
+    then: ['spotify:episode:next1', 'spotify:episode:next2'], wait: recordingWait(),
+  });
+
+  assert.deepEqual(result, { positionMs: 90_000 });
+  assert.deepEqual(lookups.sort(), [['magic', ID], ['main', ID]]);
+  assert.deepEqual(magicApi.calls, [['dev', [URI, 'spotify:episode:next1', 'spotify:episode:next2'], 90_000]]);
+});

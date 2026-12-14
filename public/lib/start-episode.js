@@ -18,19 +18,26 @@ export async function playOnMagic({ magicApi, deviceId, uri, positionMs, wait = 
   }
 }
 
-async function resumePoint(api, id) {
+async function resumePoint(api, kind, id) {
   try {
-    return (await api.getEpisode(id))?.resume_point;
+    return (await (kind === 'chapter' ? api.getChapter(id) : api.getEpisode(id)))?.resume_point;
   } catch {
     return undefined; // a failed lookup just means "no resume point from this account"
   }
 }
 
-/** Start an episode in the magic window from wherever the user got furthest on either account. */
-export async function startEpisode({ mainApi, magicApi, deviceId, episodeUri, wait }) {
+/**
+ * Start an episode (or an audiobook chapter, kind 'chapter') in the magic window from wherever
+ * the user got furthest on either account. Uris in `then` play after it, in order.
+ */
+export async function startEpisode({ mainApi, magicApi, deviceId, episodeUri, kind = 'episode', then = [], wait }) {
   const id = episodeUri.split(':').pop();
-  const [mainResume, magicResume] = await Promise.all([resumePoint(mainApi, id), resumePoint(magicApi, id)]);
+  const [mainResume, magicResume] = await Promise.all([
+    resumePoint(mainApi, kind, id),
+    resumePoint(magicApi, kind, id),
+  ]);
   const positionMs = pickStartPosition(mainResume, magicResume);
-  await playOnMagic({ magicApi, deviceId, uri: episodeUri, positionMs, wait });
+  const uri = then.length ? [episodeUri, ...then] : episodeUri;
+  await playOnMagic({ magicApi, deviceId, uri, positionMs, wait });
   return { positionMs };
 }
