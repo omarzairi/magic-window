@@ -11,10 +11,13 @@ import { SLEEP_CHOICES, createSleepTimer } from './lib/sleep-timer.js';
 import { describeEpisode, describeMusic } from './lib/now-playing.js';
 import { createQueue } from './lib/queue.js';
 import { endedNaturally } from './lib/advance.js';
+import { createScenes, pickChapter, sceneName } from './lib/scenes.js';
+import { createFader, loadMix, musicTarget, saveMix, swapFocus, withDuck, withMusicLevel } from './lib/mix.js';
 import { icon } from './ui/icons.js';
 import { attachMenu } from './ui/menu.js';
 import { buildLibrary } from './ui/library.js';
 import { artTint } from './ui/tint.js';
+import { addResizeGrip } from './ui/resize.js';
 
 const $ = (id) => document.getElementById(id);
 const cap = (s) => s[0].toUpperCase() + s.slice(1);
@@ -183,6 +186,12 @@ const MAIN_TEMPLATE = `
       <input type="range" id="musVol" min="0" max="100" value="50" aria-label="Music volume" disabled>
       <span class="val" id="musVolVal">–</span>
     </div>
+    <div class="mix-row">
+      <button class="pill-toggle" id="duckBtn" aria-pressed="false"
+        title="Music fades down while the podcast plays and back up when it pauses">${icon('duck', 15)}<span>Auto-duck</span></button>
+      <span class="mix-hint" id="mixHint"></span>
+      <button class="pill-toggle" id="swapBtn" title="Swap which one plays in front">${icon('swap', 15)}<span>Swap</span></button>
+    </div>
   </section>
   <nav id="tabs" aria-label="Find a podcast"></nav>
   <section id="list"></section>
@@ -243,6 +252,7 @@ function wireMute(btn, range, label) {
 
 async function startMain() {
   $('main').innerHTML = MAIN_TEMPLATE;
+  addResizeGrip(document.body);
   const el = (id) => document.getElementById(id);
 
   let toastTimer = null;
@@ -257,7 +267,11 @@ async function startMain() {
     toastTimer = setTimeout(() => { box.hidden = true; }, ms);
   }
 
-  const startVol = Number(localStorage.getItem(PODCAST_VOL_KEY) ?? 70);
+  let mix = loadMix(localStorage);
+  if (localStorage.getItem('mw.mix') === null && localStorage.getItem(PODCAST_VOL_KEY) !== null) {
+    mix = { ...mix, podcast: Number(localStorage.getItem(PODCAST_VOL_KEY)) }; // keep the level set before mixes existed
+  }
+  const startVol = mix.podcast;
   el('podVol').value = startVol;
   el('podVolVal').textContent = `${startVol}%`;
   paintRange(el('podVol'));
@@ -284,6 +298,8 @@ async function startMain() {
   let shownArt = null;
   let sleepChoice = null;
   let library = null;
+  let source = { kind: 'episode', bookId: null }; // what the last thing we started was
+  const scenes = createScenes({ storage: localStorage });
   let nextUri = null; // what Spotify says plays after the current item
   let queueHeldUntil = 0; // started something, or the sleep timer stopped play: don't advance
   const queue = createQueue({ storage: localStorage, onChange: () => library?.queueChanged() });
@@ -329,6 +345,20 @@ async function startMain() {
     const anyPlaying = podcastPlaying() || Boolean(music?.playing);
     el('play').innerHTML = icon(anyPlaying ? 'pause' : 'play', 22);
     el('play').setAttribute('aria-label', anyPlaying ? 'Pause podcast and music' : 'Play podcast and music');
+    reportBubble();
+  }
+
+  // Tells the floating bubble what to show: the podcast's art, else the song's.
+  let bubbleSent = '';
+  function reportBubble() {
+    const ep = current || pending;
+    const body = JSON.stringify({
+      image: ep?.image || '', music: music?.image || '', playing: podcastPlaying(),
+      musicPlaying: Boolean(music?.playing), title: ep?.title || music?.title || '',
+    });
+    if (body === bubbleSent) return;
+    bubbleSent = body;
+    fetch('/bubble', { method: 'POST', headers: { 'content-type': 'application/json' }, body }).catch(() => {});
   }
 
   function saveLast(force = false) {
@@ -361,7 +391,7 @@ async function startMain() {
       since: Date.now(),
     });
     if (ep) {
-      current = ep;
+      current = { ...ep, kind: source.kind, bookId: source.bookId };
       pending = null;
       showEpisode(ep);
       saveLast(true);
@@ -370,6 +400,7 @@ async function startMain() {
     if (!seeking) paintSeek(positionNow());
     sleepTimer.updateEpisode(msLeft(), podcastPlaying());
     paintPlay();
+    applyDuck();
   });
   player.onError((_kind, message) => toast(message, 6000));
   window.addEventListener('pagehide', () => saveLast(true));
@@ -393,12 +424,23 @@ async function startMain() {
   };
 
   /* ----- podcast volume ----- */
+  function paintPodcastVolume(v) {
+    el('podVol').value = v;
+    el('podVolVal').textContent = `${v}%`;
+    paintRange(el('podVol'));
+  }
+  const podcastFader = createFader({
+    apply: (v) => { player.setVolume(v / 100); paintPodcastVolume(v); },
+    stepMs: 40,
+    steps: 14,
+  });
   el('podVol').oninput = (e) => {
     const v = Number(e.target.value);
+    podcastFader.cancel();
     player.setVolume(v / 100);
-    el('podVolVal').textContent = `${v}%`;
-    paintRange(e.target);
-    localStorage.setItem(PODCAST_VOL_KEY, v);
+    paintPodcastVolume(v);
+    mix = { ...mix, podcast: v };
+    saveMix(localStorage, mix);
   };
   wireMute(el('podMute'), el('podVol'), 'podcast');
 
@@ -497,8 +539,8 @@ async function startMain() {
     paintPlay();
   }
 
+  // Keeps polling while the bubble is closed (the page counts as hidden then) so the bubble follows the music.
   async function pollMain() {
-    if (document.visibilityState !== 'visible') return;
     try {
       lastMusicState = await mainApi.getPlaybackState();
       paintMusic(describeMusic(lastMusicState));
@@ -510,10 +552,70 @@ async function startMain() {
   el('musVol').oninput = (e) => {
     musicDragging = true;
     const v = Number(e.target.value);
+    musicFader.cancel();
     el('musVolVal').textContent = `${v}%`;
     paintRange(e.target);
     pushMusicVolume(v);
+    mix = withMusicLevel(mix, v, podcastPlaying());
+    saveMix(localStorage, mix);
   };
+
+  /* ----- the mix: auto-duck and swap ----- */
+  // Music volume changes go through Spotify's servers, so fades use fewer, slower steps.
+  const musicFader = createFader({
+    apply: (v) => {
+      mainApi.setVolume(v).catch(() => {});
+      if (!music) return;
+      music = { ...music, volume: v };
+      if (!musicDragging) {
+        el('musVol').value = v;
+        el('musVolVal').textContent = `${v}%`;
+        paintRange(el('musVol'));
+      }
+    },
+    stepMs: 180,
+    steps: 6,
+  });
+  function fadeMusicTo(target) {
+    if (target === null || !music || music.volume === null || music.volume === target) return;
+    if (document.visibilityState !== 'visible') musicFader.fadeTo(target, target); // hidden pages run timers slowly
+    else musicFader.fadeTo(music.volume, target);
+  }
+
+  function paintMix() {
+    el('duckBtn').setAttribute('aria-pressed', String(mix.duck));
+    const inFront = mix.podcast >= mix.musicUnder ? 'Podcast in front' : 'Music in front';
+    el('mixHint').textContent = mix.duck ? `${inFront} · music ${podcastPlaying() ? 'under the podcast' : 'on its own'}` : inFront;
+    el('musVol').setAttribute('aria-label', mix.duck && podcastPlaying() ? 'Music volume under the podcast' : 'Music volume');
+  }
+
+  let duckedFor = false; // whether the music level was last set for a playing podcast
+  function applyDuck() {
+    const playing = podcastPlaying();
+    paintMix();
+    if (playing === duckedFor) return;
+    duckedFor = playing;
+    fadeMusicTo(musicTarget(mix, playing));
+  }
+
+  el('duckBtn').onclick = () => {
+    mix = withDuck(mix, !mix.duck, music?.volume ?? undefined);
+    saveMix(localStorage, mix);
+    duckedFor = podcastPlaying();
+    fadeMusicTo(musicTarget(mix, duckedFor));
+    paintMix();
+    toast(mix.duck ? 'Auto-duck on. Music fades down while the podcast plays.' : 'Auto-duck off.');
+  };
+
+  el('swapBtn').onclick = () => {
+    const before = mix;
+    mix = swapFocus(mix);
+    saveMix(localStorage, mix);
+    podcastFader.fadeTo(before.podcast, mix.podcast);
+    fadeMusicTo(musicTarget(mix, podcastPlaying()) ?? mix.musicUnder);
+    paintMix();
+  };
+  paintMix();
   el('musVol').onchange = () => {
     pushMusicVolume.flush();
     musicDragging = false;
@@ -589,6 +691,7 @@ async function startMain() {
   /* ----- take over + starting episodes ----- */
   async function doTakeover(loud) {
     holdQueue();
+    source = { kind: 'episode', bookId: null };
     try {
       const decision = await runTakeover({ mainApi, magicApi, deviceId, wait: sleep });
       if (decision.action === 'takeover') toast(`Moved “${decision.title}” here. Spotify is free for music.`, 5000);
@@ -607,6 +710,7 @@ async function startMain() {
 
   async function playQueued(item) {
     holdQueue();
+    source = { kind: item.kind, bookId: item.bookId || null };
     queue.remove(item.uri);
     try {
       await startEpisode({ mainApi, magicApi, deviceId, episodeUri: item.uri, kind: item.kind, wait: sleep });
@@ -624,6 +728,7 @@ async function startMain() {
 
   async function playEpisodeUri(uri) {
     holdQueue();
+    source = { kind: 'episode', bookId: null };
     queue.remove(uri);
     try {
       await startEpisode({ mainApi, magicApi, deviceId, episodeUri: uri, wait: sleep });
@@ -636,6 +741,7 @@ async function startMain() {
   async function playChapter({ book, chapters, index }) {
     const then = chapters.slice(index + 1, index + CHAPTERS_AHEAD).map((ch) => ch.uri);
     holdQueue();
+    source = { kind: 'chapter', bookId: book.id || null };
     queue.remove(chapters[index].uri);
     try {
       await startEpisode({ mainApi, magicApi, deviceId, episodeUri: chapters[index].uri, kind: 'chapter', then, wait: sleep });
@@ -646,7 +752,72 @@ async function startMain() {
     }
   }
 
-  library = buildLibrary({ mainApi, magicApi, playEpisodeUri, playChapter, queue, playQueued });
+  /* ----- scenes ----- */
+  async function captureScene() {
+    const ep = current || pending;
+    const podcast = ep
+      ? { uri: ep.uri, kind: ep.kind || 'episode', bookId: ep.bookId || null, title: ep.title, show: ep.show, image: ep.image }
+      : null;
+    let musicPart = null;
+    const item = lastMusicState?.item;
+    if (item && item.type !== 'episode') {
+      const uri = lastMusicState.context?.uri || item.uri;
+      const info = await mainApi.getContextInfo(uri).catch(() => null);
+      musicPart = { uri, name: info?.name || music?.title || 'Music', image: info?.image || music?.image || '' };
+    }
+    if (!podcast && !musicPart) return null;
+    return { name: sceneName(podcast, musicPart), podcast, music: musicPart, mix: { ...mix }, speed: speed.rate };
+  }
+
+  async function startScenePodcast(p) {
+    if (p.kind === 'chapter' && p.bookId) {
+      const chapters = await magicApi.getAudiobookChapters(p.bookId)
+        .catch(() => mainApi.getAudiobookChapters(p.bookId)).catch(() => []);
+      if (chapters.length) {
+        return playChapter({ book: { id: p.bookId, name: p.show || p.title }, chapters, index: pickChapter(chapters, p.uri) });
+      }
+    }
+    return p.kind === 'chapter' ? playQueued(p) : playEpisodeUri(p.uri);
+  }
+
+  // Starts the scene's music in the Spotify app, waking the app's device if nothing is active.
+  async function startSceneMusic(m, volume) {
+    try {
+      try {
+        await mainApi.playMusic(m.uri);
+      } catch (err) {
+        if (err?.status !== 404) throw err;
+        const devices = await mainApi.getDevices();
+        const device = devices.find((d) => d.type === 'Computer') || devices[0];
+        if (!device) { toast('Open the Spotify app so the scene can start your music.', 6000); return; }
+        await mainApi.playMusic(m.uri, device.id);
+      }
+      await mainApi.setVolume(volume).catch(() => {});
+    } catch (err) {
+      toast(musicError(err), 6000);
+    }
+  }
+
+  async function startScene(scene) {
+    toast(`Starting “${scene.name}”`);
+    mix = { ...mix, ...scene.mix };
+    saveMix(localStorage, mix);
+    podcastFader.cancel();
+    player.setVolume(mix.podcast / 100);
+    paintPodcastVolume(mix.podcast);
+    if (scene.speed) setSpeed(scene.speed);
+    duckedFor = Boolean(scene.podcast);
+    await Promise.allSettled([
+      scene.podcast ? startScenePodcast(scene.podcast) : null,
+      scene.music ? startSceneMusic(scene.music, scene.podcast ? mix.musicUnder : mix.musicAlone) : null,
+    ]);
+    paintMix();
+    setTimeout(pollMain, 800);
+  }
+
+  library = buildLibrary({
+    mainApi, magicApi, playEpisodeUri, playChapter, queue, playQueued, scenes, captureScene, startScene,
+  });
   await doTakeover(false); // on open, grab a podcast the main account is already playing
 }
 

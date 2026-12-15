@@ -4,7 +4,7 @@ import { STALE, latestOnly } from '../lib/latest.js';
 import { pickImage } from '../lib/now-playing.js';
 import { icon } from './icons.js';
 
-const TABS = [['library', 'Library'], ['search', 'Search'], ['queue', 'Queue'], ['link', 'Link']];
+const TABS = [['scenes', 'Scenes'], ['library', 'Library'], ['search', 'Search'], ['queue', 'Queue']];
 const SHELVES = [['shows', 'Podcasts'], ['books', 'Audiobooks']];
 const FILTERS = [['all', 'All'], ['shows', 'Podcasts'], ['books', 'Audiobooks'], ['episodes', 'Episodes']];
 const THUMB_PX = 96;
@@ -87,14 +87,16 @@ function note(text) {
 }
 
 /** The "Your shows / Search / Link" area under the player. */
-export function buildLibrary({ mainApi, magicApi, playEpisodeUri, playChapter, queue, playQueued }) {
+export function buildLibrary({
+  mainApi, magicApi, playEpisodeUri, playChapter, queue, playQueued, scenes, captureScene, startScene,
+}) {
   const tabsEl = document.getElementById('tabs');
   const listEl = document.getElementById('list');
-  let active = 'library';
+  let active = scenes.list().length ? 'scenes' : 'library';
   let shelf = 'shows';
   let savedShows = null; // cached for the window's life
   let savedBooks = null;
-  const search = { query: '', data: null, filter: 'all', failed: false };
+  const search = { query: '', data: null, filter: 'all', failed: false, linked: null };
   const runSearch = latestOnly();
 
   tabsEl.innerHTML = '';
@@ -121,8 +123,8 @@ export function buildLibrary({ mainApi, magicApi, playEpisodeUri, playChapter, q
       onClick: () => (queue.has(item.uri) ? queue.remove(item.uri) : queue.add(item)),
     };
   }
-  const queueItem = (ep, kind, show, fallbackImg) => ({
-    uri: ep.uri, kind, title: ep.name, show: show || ep.show?.name || '',
+  const queueItem = (ep, kind, show, fallbackImg, bookId = null) => ({
+    uri: ep.uri, kind, bookId, title: ep.name, show: show || ep.show?.name || '',
     image: pickImage(ep.images, ART_PX) || fallbackImg || '', durationMs: ep.duration_ms || 0,
   });
 
@@ -176,7 +178,7 @@ export function buildLibrary({ mainApi, magicApi, playEpisodeUri, playChapter, q
       l2: lengthLine(ch),
       progress: episodeProgress(ch),
       onClick: () => playChapter({ book, chapters, index }),
-      actions: [queueAction(queueItem(ch, 'chapter', book.name, fallback))],
+      actions: [queueAction(queueItem(ch, 'chapter', book.name, fallback, book.id))],
     })));
   }
 
@@ -242,7 +244,7 @@ export function buildLibrary({ mainApi, magicApi, playEpisodeUri, playChapter, q
     head.className = 'search-head';
     head.innerHTML = `
       <label class="searchbar">${icon('search', 18)}
-        <input type="text" placeholder="What do you want to listen to?" aria-label="Search podcasts, episodes and audiobooks"
+        <input type="text" placeholder="Search, or paste an episode link" aria-label="Search podcasts, episodes and audiobooks, or paste an episode link"
           autocomplete="off" spellcheck="false" enterkeyhint="search">
         <button class="clear" type="button" aria-label="Clear search" hidden>${icon('close', 16)}</button>
       </label>
@@ -278,9 +280,12 @@ export function buildLibrary({ mainApi, magicApi, playEpisodeUri, playChapter, q
       results.innerHTML = '';
       const hasResults = Boolean(search.data
         && (search.data.shows.length || search.data.episodes.length || search.data.audiobooks.length));
-      chips.hidden = !hasResults;
+      chips.hidden = !hasResults || Boolean(search.linked);
       for (const chip of chips.children) chip.setAttribute('aria-pressed', String(chip.dataset.key === search.filter));
-      if (!search.query.trim()) return results.append(note('Find any podcast, episode or audiobook and play it here.'));
+      if (!search.query.trim()) return results.append(note('Find any podcast, episode or audiobook, or paste an episode link.'));
+      if (search.linked) {
+        return results.append(listItem({ l1: 'Play the linked episode', l2: 'From the link you pasted', onClick: () => playEpisodeUri(search.linked) }));
+      }
       if (search.failed) return results.append(note('Search failed. Check your connection and try again.'));
       if (!search.data) return;
       if (!hasResults) return results.append(note(`No results for “${search.query.trim()}”.`));
@@ -301,7 +306,7 @@ export function buildLibrary({ mainApi, magicApi, playEpisodeUri, playChapter, q
 
     const fetchResults = debounce(async () => {
       const query = search.query.trim();
-      if (!query) return;
+      if (!query || search.linked) return;
       results.classList.add('loading');
       try {
         const data = await runSearch(() => magicApi.search(query));
@@ -316,6 +321,7 @@ export function buildLibrary({ mainApi, magicApi, playEpisodeUri, playChapter, q
 
     function setQuery(value) {
       search.query = value;
+      search.linked = parseEpisodeInput(value);
       clearBtn.hidden = !value;
       if (!value.trim()) Object.assign(search, { data: null, failed: false });
       paint();
@@ -327,7 +333,8 @@ export function buildLibrary({ mainApi, magicApi, playEpisodeUri, playChapter, q
     input.oninput = () => setQuery(input.value);
     input.onkeydown = (e) => {
       if (e.key === 'Escape' && input.value) { e.preventDefault(); input.value = ''; setQuery(''); }
-      if (e.key === 'Enter') fetchResults.flush();
+      if (e.key === 'Enter' && search.linked) playEpisodeUri(search.linked);
+      else if (e.key === 'Enter') fetchResults.flush();
     };
     clearBtn.onclick = (e) => {
       e.preventDefault();
@@ -378,26 +385,71 @@ export function buildLibrary({ mainApi, magicApi, playEpisodeUri, playChapter, q
     if (active === 'queue') renderQueue();
   }
 
-  function renderLink() {
+  /* ----- scenes ----- */
+  function sceneTile(scene) {
+    const tile = document.createElement('div');
+    tile.className = 'scene';
+    tile.innerHTML = `<button class="scene-main">
+        <div class="scene-art"><div class="back"></div><div class="front"></div></div>
+        <div class="scene-name"></div><div class="scene-sub"></div>
+        <span class="scene-play" aria-hidden="true">${icon('play', 16)}</span>
+      </button>
+      <button class="scene-del" aria-label="Delete scene" title="Delete scene">${icon('close', 14)}</button>`;
+    const back = tile.querySelector('.back');
+    const front = tile.querySelector('.front');
+    if (scene.music?.image) back.style.backgroundImage = `url("${scene.music.image}")`;
+    if (scene.podcast?.image) front.style.backgroundImage = `url("${scene.podcast.image}")`;
+    if (!scene.podcast) front.remove();
+    if (!scene.music) back.remove();
+    tile.querySelector('.scene-name').textContent = scene.name;
+    tile.querySelector('.scene-sub').textContent = [scene.podcast && (scene.podcast.show || scene.podcast.title), scene.music?.name]
+      .filter(Boolean).join(' · ');
+    tile.querySelector('.scene-main').setAttribute('aria-label', `Start scene ${scene.name}`);
+    tile.querySelector('.scene-main').onclick = () => startScene(scene);
+    tile.querySelector('.scene-del').onclick = () => { scenes.remove(scene.id); renderScenes(); };
+    return tile;
+  }
+
+  async function renderScenes(saving = false) {
     clear();
-    const form = document.createElement('form');
-    form.className = 'link-form';
-    form.innerHTML = `
-      <input class="pill-input" type="text" placeholder="Paste a Spotify episode link" aria-label="Episode link"
-        autocomplete="off" spellcheck="false">
-      <button class="btn primary small" type="submit">Play</button>`;
-    const input = form.querySelector('input');
-    const hint = note('Plays any episode, even one you don’t follow.');
-    hint.classList.add('left');
-    listEl.append(form, hint);
-    form.onsubmit = (e) => {
-      e.preventDefault();
-      const uri = parseEpisodeInput(input.value);
-      if (!uri) { hint.textContent = 'That isn’t an episode link. Copy one with Share › Copy link to episode.'; return; }
-      hint.textContent = 'Plays any episode, even one you don’t follow.';
-      playEpisodeUri(uri);
-    };
-    input.focus();
+    const bar = document.createElement('form');
+    bar.className = 'scene-save';
+    listEl.append(bar);
+    if (saving) {
+      bar.innerHTML = `<span class="list-empty left">Getting what’s playing…</span>`;
+      const draft = await captureScene();
+      if (active !== 'scenes') return;
+      if (!draft) {
+        bar.innerHTML = `<span class="list-empty left">Play a podcast, a book or some music first, then save it.</span>`;
+        setTimeout(() => active === 'scenes' && renderScenes(), 3500);
+        return;
+      }
+      bar.innerHTML = `<input class="pill-input" type="text" maxlength="40" aria-label="Scene name" autocomplete="off" spellcheck="false">
+        <button class="btn primary small" type="submit">Save</button>
+        <button class="btn small" type="button">Cancel</button>`;
+      const input = bar.querySelector('input');
+      input.value = draft.name;
+      bar.querySelector('button[type=button]').onclick = () => renderScenes();
+      bar.onsubmit = (e) => {
+        e.preventDefault();
+        scenes.add({ ...draft, name: input.value.trim() || draft.name });
+        renderScenes();
+      };
+      input.focus();
+      input.select();
+    } else {
+      bar.innerHTML = `<button class="btn small wide" type="submit">${icon('save', 16)}<span>Save what’s playing as a scene</span></button>`;
+      bar.onsubmit = (e) => { e.preventDefault(); renderScenes(true); };
+    }
+    const saved = scenes.list();
+    if (!saved.length) {
+      listEl.append(note('A scene remembers your podcast or book, your music, both volumes and the speed. Start it again with one click.'));
+      return;
+    }
+    const grid = document.createElement('div');
+    grid.className = 'scenes';
+    for (const scene of saved) grid.append(sceneTile(scene));
+    listEl.append(grid);
   }
 
   function render() {
@@ -405,7 +457,7 @@ export function buildLibrary({ mainApi, magicApi, playEpisodeUri, playChapter, q
     if (active === 'library') return renderLibrary();
     if (active === 'search') return renderSearch();
     if (active === 'queue') return renderQueue();
-    return renderLink();
+    return renderScenes();
   }
 
   render();

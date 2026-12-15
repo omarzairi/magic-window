@@ -57,6 +57,20 @@ export function createApi({ getToken, fetchImpl = fetch }) {
       query: { device_id: deviceId },
       body: { uris: [uris].flat(), position_ms: Math.max(0, Math.round(positionMs)) },
     }),
+    getDevices: async () => (await request('GET', '/me/player/devices'))?.devices || [],
+    /** Start music on the main account: a playlist, album or artist as a context, a track by uri. */
+    playMusic: (uri, deviceId) => request('PUT', '/me/player/play', {
+      query: deviceId ? { device_id: deviceId } : undefined,
+      body: uri.startsWith('spotify:track:') ? { uris: [uri] } : { context_uri: uri },
+    }),
+    /** Name and picture of a playlist, album or artist; null for anything else. */
+    getContextInfo: async (uri) => {
+      const [, type, id] = uri.split(':');
+      const paths = { playlist: `/playlists/${id}`, album: `/albums/${id}`, artist: `/artists/${id}` };
+      if (!paths[type] || !id) return null;
+      const data = await request('GET', paths[type], type === 'playlist' ? { query: { fields: 'name,images' } } : undefined);
+      return { name: data?.name || '', image: data?.images?.[0]?.url || '' };
+    },
     getSavedShows: async () => {
       const data = await request('GET', '/me/shows', { query: { limit: 50 } });
       return withoutNulls(data?.items).map((item) => item.show);

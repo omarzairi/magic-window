@@ -13,6 +13,10 @@
 </p>
 
 <p align="center">
+  <img src="docs/bubble.png" width="110" alt="The Magic Window bubble: the podcast cover spinning, with the song in a small bubble on top">
+</p>
+
+<p align="center">
   <img src="docs/player.png" width="300" alt="Magic Window playing a podcast while Spotify plays a song">
   &nbsp;&nbsp;
   <img src="docs/search.png" width="300" alt="Searching for a podcast as you type">
@@ -27,6 +31,10 @@ for the podcast, so Spotify never makes you choose one or the other.
 | | |
 |---|---|
 | 🎧 **Podcast + music together** | Two players, two volume sliders, one window |
+| 🫧 **A bubble on your screen** | Covers spin while they play; click to open the player, drag or throw it to a side |
+| 🔉 **Auto-duck** | Music gets quieter while the podcast talks and comes back when it pauses |
+| ⇅ **Swap** | One tap puts the music in front and the podcast underneath |
+| 🎬 **Scenes** | Save a podcast and a playlist together and start both in one tap |
 | ⏯️ **One key for both** | Your keyboard's Play/Pause pauses or plays both; Stop stops both |
 | 🎵 **Music card** | Cover art, song and artist, previous / play / next for the Spotify app |
 | 🔎 **Search as you type** | Find any podcast, episode or audiobook, no links to copy |
