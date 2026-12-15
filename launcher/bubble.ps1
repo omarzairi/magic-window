@@ -153,7 +153,6 @@ public class MwBubble {
     MwNative.ShowWindow(edge, 4);
     int noFrame = 1; // no Windows frame or shadow around the player
     MwNative.DwmSetWindowAttribute(edge, 2, ref noFrame, 4);
-    MwNative.Park(edge);
     Log(string.Format("player found: page {0}x{1} at offset {2},{3}", contentW, contentH, offX, offY));
 
     BuildWindow();
@@ -301,7 +300,6 @@ public class MwBubble {
     Rect panel = PanelPx(), bubble = BubblePx();
     Animate(new Rect(0, 0, contentW, contentH), Relative(bubble, panel), RadiusDip * 2 * scale, bubble.Width);
     MwNative.SetWindowRgn(edge, MwNative.CreateRectRgn(0, 0, 0, 0), true);
-    MwNative.Park(edge);
     open = false;
     pinned = false;
     win.Opacity = 1;
@@ -337,6 +335,12 @@ public class MwBubble {
   void Watch() {
     if (!MwNative.IsWindow(edge)) { Quit(); return; }
     if (!open || animating) return;
+    // The page can resize its window (the grip in its corner): follow the new size.
+    int oldW = contentW, oldH = contentH;
+    if (Measure() && (oldW != contentW || oldH != contentH)) {
+      int r = (int)(RadiusDip * 2 * scale);
+      MwNative.SetWindowRgn(edge, MwNative.CreateRoundRectRgn(offX, offY, offX + contentW + 1, offY + contentH + 1, r, r), true);
+    }
     MwNative.POINT p;
     MwNative.GetCursorPos(out p);
     Rect panel = PanelPx();
