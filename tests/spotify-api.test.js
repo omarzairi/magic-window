@@ -148,3 +148,32 @@ test('search also finds audiobooks', async () => {
   assert.deepEqual((await api.search('dune')).audiobooks, [{ id: 'b1' }]);
   assert.equal(fetch.calls[0].url, `${BASE}/search?q=dune&type=show%2Cepisode%2Caudiobook&limit=10&market=from_token`);
 });
+
+test('getDevices lists the account devices', async () => {
+  const { api, fetch } = apiWith(() => jsonResponse(200, { devices: [{ id: 'd1', type: 'Computer' }] }));
+  assert.deepEqual(await api.getDevices(), [{ id: 'd1', type: 'Computer' }]);
+  assert.equal(fetch.calls[0].url, `${BASE}/me/player/devices`);
+});
+
+test('playMusic starts a playlist as a context and a single track by uri', async () => {
+  const { api, fetch } = apiWith(() => jsonResponse(204));
+  await api.playMusic('spotify:playlist:p1');
+  await api.playMusic('spotify:track:t1', 'dev 2');
+  assert.deepEqual(fetch.calls.map((c) => [c.url, JSON.parse(c.init.body)]), [
+    [`${BASE}/me/player/play`, { context_uri: 'spotify:playlist:p1' }],
+    [`${BASE}/me/player/play?device_id=dev+2`, { uris: ['spotify:track:t1'] }],
+  ]);
+});
+
+test('getContextInfo names playlists, albums and artists, and skips the rest', async () => {
+  const { api, fetch } = apiWith(() => jsonResponse(200, { name: 'Lo-fi', images: [{ url: 'u', width: 300 }] }));
+  assert.deepEqual(await api.getContextInfo('spotify:playlist:p1'), { name: 'Lo-fi', image: 'u' });
+  await api.getContextInfo('spotify:album:a1');
+  await api.getContextInfo('spotify:artist:r1');
+  assert.equal(await api.getContextInfo('spotify:user:me:collection'), null);
+  assert.deepEqual(fetch.calls.map((c) => c.url), [
+    `${BASE}/playlists/p1?fields=name%2Cimages`,
+    `${BASE}/albums/a1`,
+    `${BASE}/artists/r1`,
+  ]);
+});
