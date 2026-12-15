@@ -346,3 +346,40 @@ input[type=range]:disabled::-webkit-slider-thumb { opacity: 0; }
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
   .spinner { animation-duration: 2.4s !important; }
 }
+
+/* ---- scenes ---- */
+.scene-save { display: flex; gap: 8px; padding: 0 8px 12px; }
+.scene-save .wide { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.scene-save .list-empty.left { padding: 8px 0; }
+.scenes { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 0 8px; }
+.scene { position: relative; }
+.scene-main {
+  display: block; width: 100%; padding: 10px; border-radius: 10px; text-align: left;
+  background: var(--surface); transition: background 0.15s ease;
+}
+.scene-main:hover, .scene-main:focus-visible { background: var(--surface-2); }
+.scene-art { position: relative; height: 66px; margin-bottom: 10px; }
+.scene-art div {
+  position: absolute; width: 56px; height: 56px; border-radius: 6px;
+  background: var(--surface-hi) center/cover no-repeat; box-shadow: 0 6px 16px rgba(0, 0, 0, 0.5);
+}
+.scene-art .back { left: 30px; top: 0; }
+.scene-art .front { left: 0; top: 10px; }
+.scene-art .back:only-child, .scene-art .front:only-child { left: 0; top: 5px; }
+.scene-name, .scene-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.scene-name { font-size: 13.5px; font-weight: 700; }
+.scene-sub { margin-top: 2px; color: var(--text-sub); font-size: 12px; }
+.scene-play {
+  position: absolute; right: 10px; top: 36px; width: 36px; height: 36px; border-radius: 50%;
+  display: grid; place-items: center; background: var(--accent); color: #000;
+  box-shadow: 0 8px 16px rgba(0, 0, 0, 0.45); opacity: 0; transform: translateY(6px);
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+.scene-main:hover .scene-play, .scene-main:focus-visible .scene-play { opacity: 1; transform: none; }
+.scene-del {
+  position: absolute; top: 6px; right: 6px; width: 24px; height: 24px; border-radius: 50%;
+  display: grid; place-items: center; color: var(--text-sub); opacity: 0; transition: opacity 0.15s ease;
+}
+.scene:hover .scene-del, .scene-del:focus-visible { opacity: 1; }
+.scene-del:hover { color: var(--text); background: var(--chip-hover); }
+@media (prefers-reduced-motion: reduce) { .scene-play { transition: none; transform: none; } }
