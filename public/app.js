@@ -343,6 +343,17 @@ async function startMain() {
     const anyPlaying = podcastPlaying() || Boolean(music?.playing);
     el('play').innerHTML = icon(anyPlaying ? 'pause' : 'play', 22);
     el('play').setAttribute('aria-label', anyPlaying ? 'Pause podcast and music' : 'Play podcast and music');
+    reportBubble(anyPlaying);
+  }
+
+  // Tells the floating bubble what to show: the podcast's art, else the song's.
+  let bubbleSent = '';
+  function reportBubble(playing) {
+    const ep = current || pending;
+    const body = JSON.stringify({ image: ep?.image || music?.image || '', playing, title: ep?.title || music?.title || '' });
+    if (body === bubbleSent) return;
+    bubbleSent = body;
+    fetch('/bubble', { method: 'POST', headers: { 'content-type': 'application/json' }, body }).catch(() => {});
   }
 
   function saveLast(force = false) {
