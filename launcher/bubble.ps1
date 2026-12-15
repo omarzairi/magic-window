@@ -1,0 +1,351 @@
+# Floating bubble for Magic Window. It shows the cover art of what's playing; hover it
+# and the player grows out of it, move away and it folds back. The player is the Edge
+# app window: its title bar and edges are cut away with a window region, so only the
+# page shows, with rounded corners. Exits when the window closes.
+
+$ErrorActionPreference = 'Stop'
+$mutex = New-Object System.Threading.Mutex($false, 'Global\MagicWindowBubble')
+if (-not $mutex.WaitOne(0)) { exit }
+
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Xaml
+
+$source = @'
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Net;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
+using System.Windows.Media.Imaging;
+using System.Windows.Shapes;
+using System.Windows.Threading;
+
+public static class MwNative {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+  public delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr parent, EnumProc cb, IntPtr l);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder sb, int n);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder sb, int n);
+  [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+  [DllImport("user32.dll")] public static extern int SetWindowRgn(IntPtr h, IntPtr rgn, bool redraw);
+  [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int index);
+  [DllImport("user32.dll")] public static extern int SetWindowLong(IntPtr h, int index, int value);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("gdi32.dll")] public static extern IntPtr CreateRoundRectRgn(int x1, int y1, int x2, int y2, int w, int h);
+  [DllImport("gdi32.dll")] public static extern IntPtr CreateRectRgn(int x1, int y1, int x2, int y2);
+  [DllImport("dwmapi.dll")] public static extern int DwmFlush();
+
+  public static string Text(IntPtr h, bool cls) {
+    var sb = new StringBuilder(256);
+    if (cls) GetClassName(h, sb, 256); else GetWindowText(h, sb, 256);
+    return sb.ToString();
+  }
+}
+
+public class MwBubble {
+  const double SizeDip = 60;        // the bubble
+  const double PadDip = 10;         // room for its shadow
+  const int RadiusDip = 14;         // corners of the open player
+  const int AnimMs = 210;
+  static readonly IntPtr Topmost = new IntPtr(-1);
+
+  readonly string server, posFile;
+  IntPtr edge;
+  int offX, offY, contentW, contentH; // page area inside the Edge window, in pixels
+  double scale = 1;
+  bool open, animating, pinned;
+  int leaveTicks, misses, summons = -1;
+  string shownImage = "";
+  Window win;
+  Ellipse art, ring;
+  ScaleTransform grow;
+  DispatcherTimer hoverDelay;
+
+  public MwBubble(string server, string posFile) { this.server = server; this.posFile = posFile; }
+
+  static IntPtr FindPlayer() {
+    IntPtr found = IntPtr.Zero;
+    MwNative.EnumWindows(delegate (IntPtr h, IntPtr l) {
+      if (MwNative.IsWindowVisible(h) && MwNative.Text(h, true) == "Chrome_WidgetWin_1" && MwNative.Text(h, false) == "Magic Window") {
+        found = h;
+        return false;
+      }
+      return true;
+    }, IntPtr.Zero);
+    return found;
+  }
+
+  // The page sits in a child window; its offset from the outer window is the title bar and edges.
+  bool Measure() {
+    MwNative.RECT outer, inner;
+    if (!MwNative.GetWindowRect(edge, out outer)) return false;
+    IntPtr page = IntPtr.Zero;
+    MwNative.EnumChildWindows(edge, delegate (IntPtr h, IntPtr l) {
+      if (MwNative.Text(h, true) == "Chrome_RenderWidgetHostHWND") { page = h; return false; }
+      return true;
+    }, IntPtr.Zero);
+    if (page == IntPtr.Zero || !MwNative.GetWindowRect(page, out inner)) return false;
+    offX = inner.Left - outer.Left;
+    offY = inner.Top - outer.Top;
+    contentW = inner.Right - inner.Left;
+    contentH = inner.Bottom - inner.Top;
+    return contentW > 100 && contentH > 100;
+  }
+
+  public void Run() {
+    MwNative.SetProcessDPIAware();
+    var waited = Stopwatch.StartNew();
+    while ((edge = FindPlayer()) == IntPtr.Zero || !Measure()) {
+      if (waited.ElapsedMilliseconds > 30000) return;
+      System.Threading.Thread.Sleep(250);
+    }
+    // Keep the player out of the taskbar and Alt+Tab: the bubble is how you reach it.
+    MwNative.ShowWindow(edge, 0);
+    MwNative.SetWindowLong(edge, -20, (MwNative.GetWindowLong(edge, -20) | 0x80) & ~0x40000);
+    MwNative.SetWindowRgn(edge, MwNative.CreateRectRgn(0, 0, 0, 0), true);
+    MwNative.ShowWindow(edge, 4);
+
+    BuildWindow();
+    var app = new Application();
+    app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+    win.Loaded += delegate {
+      var source = PresentationSource.FromVisual(win);
+      if (source != null) scale = source.CompositionTarget.TransformToDevice.M11;
+      PlaceAtSavedSpot();
+    };
+    var tick = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(60) };
+    tick.Tick += delegate { Watch(); };
+    tick.Start();
+    var poll = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+    poll.Tick += delegate { Poll(); };
+    poll.Start();
+    win.Show();
+    app.Run();
+  }
+
+  void BuildWindow() {
+    double box = SizeDip + PadDip * 2;
+    win = new Window {
+      WindowStyle = WindowStyle.None, AllowsTransparency = true, Background = Brushes.Transparent,
+      Topmost = true, ShowInTaskbar = false, ResizeMode = ResizeMode.NoResize, ShowActivated = false,
+      Width = box, Height = box, Title = "Magic Window bubble"
+    };
+    var grid = new Grid { RenderTransformOrigin = new Point(0.5, 0.5) };
+    grow = new ScaleTransform(1, 1);
+    grid.RenderTransform = grow;
+    var shadow = new Ellipse {
+      Width = SizeDip, Height = SizeDip, Fill = new SolidColorBrush(Color.FromRgb(0x18, 0x18, 0x18)),
+      Effect = new DropShadowEffect { BlurRadius = 16, ShadowDepth = 3, Opacity = 0.6, Color = Colors.Black }
+    };
+    art = new Ellipse { Width = SizeDip, Height = SizeDip, Fill = Placeholder() };
+    ring = new Ellipse {
+      Width = SizeDip + 1, Height = SizeDip + 1, StrokeThickness = 2.5,
+      Stroke = new SolidColorBrush(Color.FromRgb(0x1E, 0xD7, 0x60)), Opacity = 0
+    };
+    grid.Children.Add(shadow);
+    grid.Children.Add(art);
+    grid.Children.Add(ring);
+    win.Content = grid;
+    win.Cursor = Cursors.Hand;
+
+    hoverDelay = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(140) };
+    hoverDelay.Tick += delegate { hoverDelay.Stop(); Expand(false); };
+    win.MouseEnter += delegate { Grow(1.08); if (!open) hoverDelay.Start(); };
+    win.MouseLeave += delegate { Grow(1); hoverDelay.Stop(); };
+    win.MouseLeftButtonDown += delegate (object s, MouseButtonEventArgs e) {
+      hoverDelay.Stop();
+      double left = win.Left, top = win.Top;
+      try { win.DragMove(); } catch (InvalidOperationException) { }
+      if (Math.Abs(win.Left - left) + Math.Abs(win.Top - top) < 3) Expand(true);
+      else SaveSpot();
+    };
+    var menu = new ContextMenu();
+    var playPause = new MenuItem { Header = "Play / pause both" };
+    playPause.Click += delegate { Post("/toggle"); };
+    var quit = new MenuItem { Header = "Close Magic Window" };
+    quit.Click += delegate { MwNative.PostMessage(edge, 0x0010, IntPtr.Zero, IntPtr.Zero); Quit(); };
+    menu.Items.Add(playPause);
+    menu.Items.Add(quit);
+    win.ContextMenu = menu;
+  }
+
+  static Brush Placeholder() {
+    return new LinearGradientBrush(Color.FromRgb(0x3B, 0xE4, 0x77), Color.FromRgb(0x12, 0x8C, 0x3E), 45);
+  }
+
+  void Grow(double to) {
+    var anim = new DoubleAnimation(to, TimeSpan.FromMilliseconds(150)) { EasingFunction = new QuadraticEase() };
+    grow.BeginAnimation(ScaleTransform.ScaleXProperty, anim);
+    grow.BeginAnimation(ScaleTransform.ScaleYProperty, anim);
+  }
+
+  // ---- where things go, in screen pixels ----
+  Rect WorkArea() {
+    var wa = SystemParameters.WorkArea;
+    return new Rect(wa.Left * scale, wa.Top * scale, wa.Width * scale, wa.Height * scale);
+  }
+
+  Rect BubblePx() {
+    double pad = PadDip * scale, size = SizeDip * scale;
+    return new Rect(win.Left * scale + pad, win.Top * scale + pad, size, size);
+  }
+
+  // The open player grows from the bubble toward the middle of the screen.
+  Rect PanelPx() {
+    Rect b = BubblePx(), wa = WorkArea();
+    double x = b.Left + b.Width / 2 > wa.Left + wa.Width / 2 ? b.Right - contentW : b.Left;
+    double y = b.Top + b.Height / 2 > wa.Top + wa.Height / 2 ? b.Bottom - contentH : b.Top;
+    x = Math.Max(wa.Left, Math.Min(x, wa.Right - contentW));
+    y = Math.Max(wa.Top, Math.Min(y, wa.Bottom - contentH));
+    return new Rect(x, y, contentW, contentH);
+  }
+
+  void PlaceAtSavedSpot() {
+    Rect wa = WorkArea();
+    double box = (SizeDip + PadDip * 2) * scale;
+    double x = wa.Right - box - 24 * scale, y = wa.Bottom - box - 24 * scale;
+    try {
+      var parts = File.ReadAllText(posFile).Split(',');
+      x = double.Parse(parts[0]); y = double.Parse(parts[1]);
+    } catch (Exception) { }
+    x = Math.Max(wa.Left, Math.Min(x, wa.Right - box));
+    y = Math.Max(wa.Top, Math.Min(y, wa.Bottom - box));
+    win.Left = x / scale;
+    win.Top = y / scale;
+  }
+
+  void SaveSpot() {
+    try { File.WriteAllText(posFile, string.Format("{0},{1}", (int)(win.Left * scale), (int)(win.Top * scale))); } catch (Exception) { }
+  }
+
+  // ---- open and close ----
+  void Expand(bool focus) {
+    if (animating) return;
+    if (open) { if (focus) Focus(); return; }
+    if (!Measure()) return;
+    Rect panel = PanelPx(), bubble = BubblePx();
+    // Put the page where the panel goes; the region starts as the bubble's circle.
+    MwNative.SetWindowPos(edge, Topmost, (int)panel.Left - offX, (int)panel.Top - offY, 0, 0, 0x0001 | 0x0010 | 0x0040);
+    win.Opacity = 0;
+    Animate(Relative(bubble, panel), new Rect(0, 0, contentW, contentH), bubble.Width, RadiusDip * 2 * scale);
+    open = true;
+    pinned = false;
+    leaveTicks = 0;
+    if (focus) Focus();
+  }
+
+  void Collapse() {
+    if (!open || animating) return;
+    Rect panel = PanelPx(), bubble = BubblePx();
+    Animate(new Rect(0, 0, contentW, contentH), Relative(bubble, panel), RadiusDip * 2 * scale, bubble.Width);
+    MwNative.SetWindowRgn(edge, MwNative.CreateRectRgn(0, 0, 0, 0), true);
+    open = false;
+    pinned = false;
+    win.Opacity = 1;
+    Grow(1);
+  }
+
+  void Focus() {
+    pinned = true;
+    MwNative.SetForegroundWindow(edge);
+  }
+
+  static Rect Relative(Rect r, Rect panel) { return new Rect(r.Left - panel.Left, r.Top - panel.Top, r.Width, r.Height); }
+
+  // Grows or shrinks the visible part of the page, one frame per screen refresh.
+  void Animate(Rect from, Rect to, double fromRound, double toRound) {
+    animating = true;
+    var clock = Stopwatch.StartNew();
+    while (true) {
+      double t = Math.Min(1, clock.ElapsedMilliseconds / (double)AnimMs);
+      double e = 1 - Math.Pow(1 - t, 3);
+      double l = from.Left + (to.Left - from.Left) * e, tp = from.Top + (to.Top - from.Top) * e;
+      double w = from.Width + (to.Width - from.Width) * e, h = from.Height + (to.Height - from.Height) * e;
+      int round = (int)(fromRound + (toRound - fromRound) * e);
+      int x1 = offX + (int)l, y1 = offY + (int)tp;
+      MwNative.SetWindowRgn(edge, MwNative.CreateRoundRectRgn(x1, y1, x1 + (int)w + 1, y1 + (int)h + 1, round, round), true);
+      if (t >= 1) break;
+      MwNative.DwmFlush();
+    }
+    animating = false;
+  }
+
+  // ---- watching the cursor and the window ----
+  void Watch() {
+    if (!MwNative.IsWindow(edge)) { Quit(); return; }
+    if (!open || animating) return;
+    MwNative.POINT p;
+    MwNative.GetCursorPos(out p);
+    Rect panel = PanelPx();
+    panel.Inflate(8 * scale, 8 * scale);
+    bool inside = panel.Contains(new Point(p.X, p.Y)) || BubblePx().Contains(new Point(p.X, p.Y));
+    bool focused = MwNative.GetForegroundWindow() == edge;
+    if (!focused) pinned = false;
+    if (inside || pinned) { leaveTicks = 0; return; }
+    if (++leaveTicks >= 8) Collapse(); // about half a second away
+  }
+
+  void Poll() {
+    var client = new WebClient();
+    client.DownloadStringCompleted += delegate (object s, DownloadStringCompletedEventArgs e) {
+      if (e.Error != null) { if (++misses >= 6) Quit(); return; }
+      misses = 0;
+      string json = e.Result;
+      var img = Regex.Match(json, "\"image\":\"([^\"]*)\"").Groups[1].Value;
+      bool playing = json.Contains("\"playing\":true");
+      int count = int.Parse(Regex.Match(json, "\"summons\":(\\d+)").Groups[1].Value);
+      if (summons >= 0 && count > summons) Expand(true);
+      summons = count;
+      ring.Opacity = playing ? 1 : 0;
+      art.Opacity = playing ? 1 : 0.8;
+      if (img != shownImage) {
+        shownImage = img;
+        if (img.Length == 0) { art.Fill = Placeholder(); return; }
+        var bmp = new BitmapImage();
+        bmp.BeginInit();
+        bmp.UriSource = new Uri(img);
+        bmp.DecodePixelWidth = 160;
+        bmp.EndInit();
+        art.Fill = new ImageBrush(bmp) { Stretch = Stretch.UniformToFill };
+      }
+    };
+    client.DownloadStringAsync(new Uri(server + "/bubble"));
+  }
+
+  void Post(string path) {
+    try { new WebClient().UploadStringAsync(new Uri(server + path), "POST", ""); } catch (Exception) { }
+  }
+
+  void Quit() {
+    SaveSpot();
+    Application.Current.Shutdown();
+  }
+}
+'@
+
+Add-Type -TypeDefinition $source -ReferencedAssemblies PresentationFramework, PresentationCore, WindowsBase, System.Xaml
+
+$dataDir = Join-Path $env:LOCALAPPDATA 'MagicWindow'
+New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+try {
+  ([MwBubble]::new('http://127.0.0.1:8888', (Join-Path $dataDir 'bubble.txt'))).Run()
+} finally {
+  $mutex.ReleaseMutex()
+}

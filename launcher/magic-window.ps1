@@ -84,6 +84,19 @@ Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList (
   '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}"' -f $helperScript
 )
 
+# Start the floating bubble the same way. It waits for the window, then turns it into
+# a bubble that opens on hover.
+$bubbleScript = Join-Path $PSScriptRoot 'bubble.ps1'
+Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
+  Where-Object { $_.CommandLine -like '*bubble.ps1*' } |
+  ForEach-Object {
+    $old = Get-Process -Id $_.ProcessId
+    if (Test-Stale $old (Get-Item $bubbleScript)) { Stop-Process -Id $old.Id -Force; $old.WaitForExit(3000) | Out-Null }
+  }
+Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList (
+  '-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}"' -f $bubbleScript
+)
+
 # 3. A window is already open: summon it. Otherwise open a new one.
 if ($health.clients -gt 0) {
   try { Invoke-RestMethod -Uri 'http://127.0.0.1:8888/summon' -Method Post -TimeoutSec 2 | Out-Null } catch {}
