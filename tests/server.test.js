@@ -129,3 +129,17 @@ test('health counts open event streams and forgets closed ones', async () => {
   stream.req.destroy();
   await waitFor(async () => (await getJson('/health')).clients === 0);
 });
+
+test('bubble state is stored from JSON, keeps only Spotify art and counts summons', async () => {
+  const base = `http://127.0.0.1:${port}`;
+  const post = (body, type = 'application/json') => fetch(`${base}/bubble`, {
+    method: 'POST', headers: { 'content-type': type }, body: JSON.stringify(body),
+  });
+  assert.equal((await post({ image: 'https://i.scdn.co/image/ab', playing: true, title: 'Ep' })).status, 200);
+  assert.equal((await post({ image: 'https://evil.example/x.png' })).status, 200);
+  assert.equal((await post({ playing: false }, 'text/plain')).status, 415);
+  const { summons } = await (await fetch(`${base}/bubble`)).json();
+  await fetch(`${base}/summon`, { method: 'POST' });
+  const state = await (await fetch(`${base}/bubble`)).json();
+  assert.deepEqual(state, { image: '', playing: true, title: 'Ep', summons: summons + 1 });
+});
