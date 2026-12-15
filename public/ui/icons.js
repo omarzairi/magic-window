@@ -20,6 +20,9 @@ const PATHS = {
   muted: `<path d="M4 9.3h3.4L12 5.4v13.2l-4.6-3.9H4z"/><path d="M15.5 9.5l5 5M20.5 9.5l-5 5" ${S} stroke-width="1.8"/>`,
   note: `<path d="M9 17.5V6.2l10-2.2v11.5" ${S} stroke-width="1.8"/><circle cx="6.6" cy="17.5" r="2.4"/><circle cx="16.6" cy="15.5" r="2.4"/>`,
   chevronLeft: `<path d="M14.5 5.5 8 12l6.5 6.5" ${S} stroke-width="2"/>`,
+  addQueue: `<path d="M4 6.5h11M4 11.5h11M4 16.5h6.5M17.5 13.5v7M14 17h7" ${S} stroke-width="1.8"/>`,
+  queued: `<path d="M4 6.5h11M4 11.5h11M4 16.5h6.5" ${S} stroke-width="1.8"/><path d="M13.8 17.2l2.3 2.3 4.4-4.6" ${S} stroke-width="2"/>`,
+  up: `<path d="M6 14.5 12 8.5l6 6" ${S} stroke-width="2"/>`,
 };
 
 export function icon(name, size = 20) {

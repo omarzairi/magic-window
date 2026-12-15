@@ -9,6 +9,8 @@ import { decideStop, decideToggle } from './lib/toggle.js';
 import { SPEEDS, createSpeedBridge, formatSpeed } from './lib/speed.js';
 import { SLEEP_CHOICES, createSleepTimer } from './lib/sleep-timer.js';
 import { describeEpisode, describeMusic } from './lib/now-playing.js';
+import { createQueue } from './lib/queue.js';
+import { endedNaturally } from './lib/advance.js';
 import { icon } from './ui/icons.js';
 import { attachMenu } from './ui/menu.js';
 import { buildLibrary } from './ui/library.js';
@@ -126,6 +128,8 @@ const SPEED_KEY = 'mw.speed';
 const LAST_EPISODE_KEY = 'mw.lastEpisode';
 const MUSIC_POLL_MS = 5_000;
 const SAVE_EVERY_MS = 10_000;
+const QUEUE_GRACE_MS = 8_000; // after you start something, an "end" is your doing, not the episode's
+const CHAPTERS_AHEAD = 50; // chapters handed to Spotify at once, counting the one that starts
 
 // Created before the player loads, so it hears the speed extension announce itself.
 const speed = createSpeedBridge({ rate: localStorage.getItem(SPEED_KEY) ?? 1 });
@@ -279,6 +283,10 @@ async function startMain() {
   let lastSavedAt = 0;
   let shownArt = null;
   let sleepChoice = null;
+  let library = null;
+  let nextUri = null; // what Spotify says plays after the current item
+  let queueHeldUntil = 0; // started something, or the sleep timer stopped play: don't advance
+  const queue = createQueue({ storage: localStorage, onChange: () => library?.queueChanged() });
 
   const positionNow = () => (playback.paused || !playback.loaded
     ? playback.positionMs
@@ -289,6 +297,7 @@ async function startMain() {
   const sleepTimer = createSleepTimer({
     onFire: () => {
       sleepChoice = null;
+      queueHeldUntil = Date.now() + 15_000; // the sleep timer's pause is not an episode ending
       stopBoth();
       paintSleep();
       toast('Sleep timer ended. Everything is paused.', 6000);
@@ -338,6 +347,12 @@ async function startMain() {
   player.onState((state) => {
     if (!state) return;
     const ep = describeEpisode(state);
+    const before = current && playback.loaded
+      ? { uri: current.uri, paused: playback.paused, positionMs: positionNow(), durationMs: playback.durationMs, nextUri }
+      : null;
+    const now = ep && { uri: ep.uri, paused: state.paused, positionMs: state.position || 0, durationMs: state.duration || 0 };
+    nextUri = state.track_window?.next_tracks?.[0]?.uri || null;
+    if (endedNaturally(before, now)) setTimeout(advanceQueue, 0);
     Object.assign(playback, {
       loaded: Boolean(ep),
       durationMs: state.duration || 0,
@@ -573,6 +588,7 @@ async function startMain() {
 
   /* ----- take over + starting episodes ----- */
   async function doTakeover(loud) {
+    holdQueue();
     try {
       const decision = await runTakeover({ mainApi, magicApi, deviceId, wait: sleep });
       if (decision.action === 'takeover') toast(`Moved “${decision.title}” here. Spotify is free for music.`, 5000);
@@ -586,7 +602,29 @@ async function startMain() {
   }
   onSummon = () => doTakeover(false);
 
+  /* ----- queue ----- */
+  function holdQueue() { queueHeldUntil = Date.now() + QUEUE_GRACE_MS; }
+
+  async function playQueued(item) {
+    holdQueue();
+    queue.remove(item.uri);
+    try {
+      await startEpisode({ mainApi, magicApi, deviceId, episodeUri: item.uri, kind: item.kind, wait: sleep });
+    } catch (err) {
+      toast(`Couldn’t play “${item.title}”: ${err.message}`, 6000);
+    }
+  }
+
+  function advanceQueue() {
+    if (!queue.size || Date.now() < queueHeldUntil) return;
+    const item = queue.list()[0];
+    toast(`Up next: ${item.title}`);
+    playQueued(item);
+  }
+
   async function playEpisodeUri(uri) {
+    holdQueue();
+    queue.remove(uri);
     try {
       await startEpisode({ mainApi, magicApi, deviceId, episodeUri: uri, wait: sleep });
     } catch (err) {
@@ -594,7 +632,21 @@ async function startMain() {
     }
   }
 
-  buildLibrary({ mainApi, magicApi, playEpisodeUri });
+  // Spotify plays the chapters after this one by itself, so a book keeps going.
+  async function playChapter({ book, chapters, index }) {
+    const then = chapters.slice(index + 1, index + CHAPTERS_AHEAD).map((ch) => ch.uri);
+    holdQueue();
+    queue.remove(chapters[index].uri);
+    try {
+      await startEpisode({ mainApi, magicApi, deviceId, episodeUri: chapters[index].uri, kind: 'chapter', then, wait: sleep });
+    } catch (err) {
+      toast(err?.status === 403
+        ? `Spotify won’t play “${book.name}” on the second account. Audiobooks need a Premium plan in a country that sells them.`
+        : `Couldn’t play that: ${err.message}`, 7000);
+    }
+  }
+
+  library = buildLibrary({ mainApi, magicApi, playEpisodeUri, playChapter, queue, playQueued });
   await doTakeover(false); // on open, grab a podcast the main account is already playing
 }
 
