@@ -29,7 +29,9 @@ for the podcast, so Spotify never makes you choose one or the other.
 | 🎧 **Podcast + music together** | Two players, two volume sliders, one window |
 | ⏯️ **One key for both** | Your keyboard's Play/Pause pauses or plays both; Stop stops both |
 | 🎵 **Music card** | Cover art, song and artist, previous / play / next for the Spotify app |
-| 🔎 **Search as you type** | Find any podcast or episode, no links to copy |
+| 🔎 **Search as you type** | Find any podcast, episode or audiobook, no links to copy |
+| 📚 **Audiobooks** | Your saved audiobooks, chapter by chapter; the next chapter starts by itself |
+| 📝 **Queue** | Line up episodes and chapters with ➕; the next one starts when the current one ends |
 | ⏩ **Playback speed** | 0.5x to 3.5x, like Spotify |
 | 🌙 **Sleep timer** | 5 minutes to 1 hour, or the end of the episode |
 | ↩️ **Continue listening** | Reopen the window and pick up where you left off |
@@ -67,13 +69,16 @@ for the podcast, so Spotify never makes you choose one or the other.
 ## 🎮 Using it
 
 - **Ctrl+Alt+P** opens the window, or brings it to the front
-- Pick a podcast from **Your shows**, **Search** or a **Link**
+- Pick something from **Library** (podcasts and audiobooks), **Search** or a **Link**
+- Press ➕ on an episode or chapter to add it to the **Queue**
 - The big ▶ button and your **Play/Pause** key control **both** players
 - Each player has its own 🔊 slider; click the speaker to mute
 
 ## 💡 Good to know
 
 - Podcast progress is saved on the **second** account
+- Audiobooks play on the second account, so it needs Premium in a country where Spotify sells
+  them (US, UK, Canada, Ireland, Australia, New Zealand). Listening uses that account's audiobook hours
 - A tiny helper runs while the window is open so the media keys reach both players. It
   hands keys to Spotify if the window can't take them, and exits when you close the window
 - This is a personal tool: Spotify's developer rules discourage mixing its audio with other audio
