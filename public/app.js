@@ -17,6 +17,7 @@ import { icon } from './ui/icons.js';
 import { attachMenu } from './ui/menu.js';
 import { buildLibrary } from './ui/library.js';
 import { artTint } from './ui/tint.js';
+import { addResizeGrip } from './ui/resize.js';
 
 const $ = (id) => document.getElementById(id);
 const cap = (s) => s[0].toUpperCase() + s.slice(1);
@@ -251,6 +252,7 @@ function wireMute(btn, range, label) {
 
 async function startMain() {
   $('main').innerHTML = MAIN_TEMPLATE;
+  addResizeGrip(document.body);
   const el = (id) => document.getElementById(id);
 
   let toastTimer = null;
