@@ -81,7 +81,12 @@ public class MwBubble {
   Ellipse art, ring, mini;
   RotateTransform spin, miniSpin;
   ScaleTransform grow;
-  DispatcherTimer hoverDelay;
+  bool pressed, dragging;
+  Point pressAt, winAt, lastPos;    // in DIPs
+  double vx, vy;                    // throw speed, DIPs per ms
+  long lastT;
+  readonly Stopwatch clock = Stopwatch.StartNew();
+  EventHandler flinger;
 
   public MwBubble(string server, string posFile) {
     this.server = server; this.posFile = posFile;
@@ -207,16 +212,41 @@ public class MwBubble {
     win.Content = grid;
     win.Cursor = Cursors.Hand;
 
-    hoverDelay = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(140) };
-    hoverDelay.Tick += delegate { hoverDelay.Stop(); Expand(false); };
-    win.MouseEnter += delegate { Grow(1.08); if (!open) hoverDelay.Start(); };
-    win.MouseLeave += delegate { Grow(1); hoverDelay.Stop(); };
-    win.MouseLeftButtonDown += delegate (object s, MouseButtonEventArgs e) {
-      hoverDelay.Stop();
-      double left = win.Left, top = win.Top;
-      try { win.DragMove(); } catch (InvalidOperationException) { }
-      if (Math.Abs(win.Left - left) + Math.Abs(win.Top - top) < 3) Expand(true);
-      else SaveSpot();
+    // Click opens the player. Press and drag moves the bubble; let go while moving and it
+    // flies on, slows down and settles against the nearest side of the screen.
+    win.MouseEnter += delegate { Grow(1.08); };
+    win.MouseLeave += delegate { if (!pressed) Grow(1); };
+    win.MouseLeftButtonDown += delegate {
+      StopFling();
+      pressed = true;
+      dragging = false;
+      pressAt = lastPos = CursorDip();
+      winAt = new Point(win.Left, win.Top);
+      lastT = clock.ElapsedMilliseconds;
+      vx = vy = 0;
+      win.CaptureMouse();
+    };
+    win.MouseMove += delegate {
+      if (!pressed) return;
+      Point c = CursorDip();
+      if (!dragging && Math.Abs(c.X - pressAt.X) + Math.Abs(c.Y - pressAt.Y) < 5) return;
+      dragging = true;
+      win.Left = winAt.X + c.X - pressAt.X;
+      win.Top = winAt.Y + c.Y - pressAt.Y;
+      long now = clock.ElapsedMilliseconds;
+      double dt = Math.Max(1, now - lastT);
+      vx = 0.5 * vx + 0.5 * (c.X - lastPos.X) / dt;
+      vy = 0.5 * vy + 0.5 * (c.Y - lastPos.Y) / dt;
+      lastPos = c;
+      lastT = now;
+    };
+    win.MouseLeftButtonUp += delegate {
+      if (!pressed) return;
+      pressed = false;
+      win.ReleaseMouseCapture();
+      if (!dragging) { Expand(true); return; }
+      if (clock.ElapsedMilliseconds - lastT > 90) vx = vy = 0; // held still before letting go: just settle
+      Fling();
     };
     var menu = new ContextMenu();
     var playPause = new MenuItem { Header = "Play / pause both" };
@@ -226,6 +256,54 @@ public class MwBubble {
     menu.Items.Add(playPause);
     menu.Items.Add(quit);
     win.ContextMenu = menu;
+  }
+
+  Point CursorDip() {
+    MwNative.POINT p;
+    MwNative.GetCursorPos(out p);
+    return new Point(p.X / scale, p.Y / scale);
+  }
+
+  void Fling() {
+    long prev = clock.ElapsedMilliseconds, snapStart = 0;
+    bool snapping = false;
+    double fromX = 0, toX = 0;
+    flinger = delegate {
+      long now = clock.ElapsedMilliseconds;
+      double dt = Math.Min(32, Math.Max(1, now - prev));
+      prev = now;
+      Rect wa = SystemParameters.WorkArea;
+      double box = win.Width;
+      if (!snapping) {
+        double x = win.Left + vx * dt, y = win.Top + vy * dt;
+        if (x < wa.Left) { x = wa.Left; vx = -vx * 0.45; }
+        if (x > wa.Right - box) { x = wa.Right - box; vx = -vx * 0.45; }
+        if (y < wa.Top) { y = wa.Top; vy = -vy * 0.45; }
+        if (y > wa.Bottom - box) { y = wa.Bottom - box; vy = -vy * 0.45; }
+        win.Left = x;
+        win.Top = y;
+        double friction = Math.Pow(0.9945, dt);
+        vx *= friction;
+        vy *= friction;
+        if (Math.Abs(vx) + Math.Abs(vy) < 0.04) {
+          snapping = true;
+          snapStart = now;
+          fromX = win.Left;
+          toX = win.Left + box / 2 < wa.Left + wa.Width / 2 ? wa.Left + 6 : wa.Right - box - 6;
+        }
+      } else {
+        double t = Math.Min(1, (now - snapStart) / 280.0);
+        win.Left = fromX + (toX - fromX) * (1 - Math.Pow(1 - t, 3));
+        if (t >= 1) { StopFling(); Grow(1); SaveSpot(); }
+      }
+    };
+    CompositionTarget.Rendering += flinger;
+  }
+
+  void StopFling() {
+    if (flinger == null) return;
+    CompositionTarget.Rendering -= flinger;
+    flinger = null;
   }
 
   static Brush Placeholder() {
