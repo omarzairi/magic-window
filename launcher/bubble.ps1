@@ -119,7 +119,8 @@ public class MwBubble {
   static IntPtr FindPlayer() {
     IntPtr found = IntPtr.Zero;
     MwNative.EnumWindows(delegate (IntPtr h, IntPtr l) {
-      if (MwNative.IsWindowVisible(h) && MwNative.Text(h, true) == "Chrome_WidgetWin_1" && MwNative.Text(h, false) == "Magic Window") {
+      // The player may be hidden: the bubble hides it whenever it's closed.
+      if (MwNative.Text(h, true) == "Chrome_WidgetWin_1" && MwNative.Text(h, false) == "Magic Window") {
         found = h;
         return false;
       }
@@ -151,13 +152,17 @@ public class MwBubble {
     Log("bubble starting");
     while ((edge = FindPlayer()) == IntPtr.Zero || !Measure()) {
       if (waited.ElapsedMilliseconds > 30000) return;
+      if (edge != IntPtr.Zero && !MwNative.IsWindowVisible(edge)) {
+        // Hidden by an earlier bubble: show it with nothing visible so its page can be measured.
+        MwNative.SetWindowRgn(edge, MwNative.CreateRectRgn(0, 0, 0, 0), true);
+        MwNative.ShowWindow(edge, 4);
+      }
       System.Threading.Thread.Sleep(250);
     }
     // Keep the player out of the taskbar and Alt+Tab: the bubble is how you reach it.
     MwNative.ShowWindow(edge, 0);
     MwNative.SetWindowLong(edge, -20, (MwNative.GetWindowLong(edge, -20) | 0x80) & ~0x40000);
     MwNative.SetWindowRgn(edge, MwNative.CreateRectRgn(0, 0, 0, 0), true);
-    MwNative.ShowWindow(edge, 4);
     int noFrame = 1; // no Windows frame or shadow around the player
     MwNative.DwmSetWindowAttribute(edge, 2, ref noFrame, 4);
     Log(string.Format("player found: page {0}x{1} at offset {2},{3}", contentW, contentH, offX, offY));
@@ -368,6 +373,7 @@ public class MwBubble {
     // Put the page where the panel goes; the region starts as the bubble's circle.
     MwNative.SetWindowPos(edge, Topmost, (int)panel.Left - offX, (int)panel.Top - offY, 0, 0, 0x0001 | 0x0010 | 0x0040);
     win.Opacity = 0;
+    for (int i = 0; i < 5; i++) MwNative.DwmFlush(); // let Edge draw the page again before it grows
     Animate(Relative(bubble, panel), new Rect(0, 0, contentW, contentH), bubble.Width, RadiusDip * 2 * scale);
     open = true;
     leaveTicks = 0;
@@ -380,6 +386,7 @@ public class MwBubble {
     Rect panel = PanelPx(), bubble = BubblePx();
     Animate(new Rect(0, 0, contentW, contentH), Relative(bubble, panel), RadiusDip * 2 * scale, bubble.Width);
     MwNative.SetWindowRgn(edge, MwNative.CreateRectRgn(0, 0, 0, 0), true);
+    MwNative.ShowWindow(edge, 0); // hidden, so no empty block stays behind
     open = false;
     win.Opacity = 1;
     Grow(1);
@@ -471,7 +478,16 @@ public class MwBubble {
 }
 '@
 
-Add-Type -TypeDefinition $source -ReferencedAssemblies PresentationFramework, PresentationCore, WindowsBase, System.Xaml
+# Compiling takes seconds, so keep the result and reuse it until the code changes.
+$hash = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($source))).Replace('-', '').Substring(0, 16)
+$cacheDir = Join-Path $env:LOCALAPPDATA 'MagicWindowcache'
+$dll = Join-Path $cacheDir "bubble-$hash.dll"
+if (-not (Test-Path $dll)) {
+  New-Item -ItemType Directory -Force $cacheDir | Out-Null
+  Get-ChildItem $cacheDir -Filter 'bubble-*.dll' -ErrorAction SilentlyContinue | Remove-Item -ErrorAction SilentlyContinue
+  Add-Type -TypeDefinition $source -ReferencedAssemblies PresentationFramework, PresentationCore, WindowsBase, System.Xaml -OutputAssembly $dll -OutputType Library
+}
+Add-Type -Path $dll
 
 $dataDir = Join-Path $env:LOCALAPPDATA 'MagicWindow'
 New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
