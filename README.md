@@ -17,9 +17,9 @@
 </p>
 
 <p align="center">
-  <img src="docs/player.png" width="300" alt="Magic Window playing a podcast while Spotify plays a song">
-  &nbsp;&nbsp;
-  <img src="docs/search.png" width="300" alt="Searching for a podcast as you type">
+  <img src="docs/player.png" width="260" alt="The player with a podcast, a song, auto-duck and your library">
+  <img src="docs/scenes.png" width="260" alt="Scenes: save what is playing and start it again in one click">
+  <img src="docs/search.png" width="260" alt="Search for any podcast, episode or audiobook">
 </p>
 
 Magic Window is a small pop-up player. Your **music keeps playing in the Spotify app** while a
