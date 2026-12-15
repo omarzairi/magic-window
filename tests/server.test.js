@@ -141,5 +141,5 @@ test('bubble state is stored from JSON, keeps only Spotify art and counts summon
   const { summons } = await (await fetch(`${base}/bubble`)).json();
   await fetch(`${base}/summon`, { method: 'POST' });
   const state = await (await fetch(`${base}/bubble`)).json();
-  assert.deepEqual(state, { image: '', playing: true, title: 'Ep', summons: summons + 1 });
+  assert.deepEqual(state, { image: '', music: '', playing: true, musicPlaying: false, title: 'Ep', summons: summons + 1 });
 });

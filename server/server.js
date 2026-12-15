@@ -39,13 +39,15 @@ function readJson(req) {
 function updateBubble(bubble, data) {
   const next = { ...bubble };
   if ('image' in data) next.image = typeof data.image === 'string' && ART_HOST.test(data.image) ? data.image.slice(0, 500) : '';
+  if ('music' in data) next.music = typeof data.music === 'string' && ART_HOST.test(data.music) ? data.music.slice(0, 500) : '';
   if (typeof data.playing === 'boolean') next.playing = data.playing;
+  if (typeof data.musicPlaying === 'boolean') next.musicPlaying = data.musicPlaying;
   if (typeof data.title === 'string') next.title = data.title.slice(0, 200);
   return next;
 }
 
 export function createServer({ rootDir, hub }) {
-  let bubble = { image: '', playing: false, title: '', summons: 0 };
+  let bubble = { image: '', music: '', playing: false, musicPlaying: false, title: '', summons: 0 };
   return http.createServer(async (req, res) => {
     // Use the raw path: WHATWG URL parsing would silently collapse "%2e%2e".
     const pathname = req.url.split('?')[0];
