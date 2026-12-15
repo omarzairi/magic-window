@@ -51,6 +51,10 @@ public static class MwNative {
   [DllImport("gdi32.dll")] public static extern IntPtr CreateRoundRectRgn(int x1, int y1, int x2, int y2, int w, int h);
   [DllImport("gdi32.dll")] public static extern IntPtr CreateRectRgn(int x1, int y1, int x2, int y2);
   [DllImport("dwmapi.dll")] public static extern int DwmFlush();
+  [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int value, int size);
+
+  // Off the screen, so nothing of it (not even Windows' shadow) shows while the bubble is closed.
+  public static void Park(IntPtr h) { SetWindowPos(h, IntPtr.Zero, -32000, -32000, 0, 0, 0x0001 | 0x0004 | 0x0010); }
 
   public static string Text(IntPtr h, bool cls) {
     var sb = new StringBuilder(256);
@@ -72,13 +76,38 @@ public class MwBubble {
   double scale = 1;
   bool open, animating, pinned;
   int leaveTicks, misses, summons = -1;
-  string shownImage = "";
+  string shownImage = "", shownMusic = "", logFile;
   Window win;
-  Ellipse art, ring;
+  Ellipse art, ring, mini;
+  RotateTransform spin, miniSpin;
   ScaleTransform grow;
   DispatcherTimer hoverDelay;
 
-  public MwBubble(string server, string posFile) { this.server = server; this.posFile = posFile; }
+  public MwBubble(string server, string posFile) {
+    this.server = server; this.posFile = posFile;
+    logFile = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(posFile), "bubble.log");
+  }
+
+  void Log(string text) {
+    try { File.AppendAllText(logFile, DateTime.Now.ToString("HH:mm:ss.fff") + " " + text + Environment.NewLine); } catch (Exception) { }
+  }
+
+  // Turns like a record while playing; stops where it is when paused.
+  static void Spin(RotateTransform r, bool on, double seconds) {
+    double a = r.Angle % 360;
+    r.BeginAnimation(RotateTransform.AngleProperty, null);
+    r.Angle = a;
+    if (on) r.BeginAnimation(RotateTransform.AngleProperty, new DoubleAnimation(a, a + 360, TimeSpan.FromSeconds(seconds)) { RepeatBehavior = RepeatBehavior.Forever });
+  }
+
+  static Brush Art(string url) {
+    var bmp = new BitmapImage();
+    bmp.BeginInit();
+    bmp.UriSource = new Uri(url);
+    bmp.DecodePixelWidth = 160;
+    bmp.EndInit();
+    return new ImageBrush(bmp) { Stretch = Stretch.UniformToFill };
+  }
 
   static IntPtr FindPlayer() {
     IntPtr found = IntPtr.Zero;
@@ -112,6 +141,7 @@ public class MwBubble {
   public void Run() {
     MwNative.SetProcessDPIAware();
     var waited = Stopwatch.StartNew();
+    Log("bubble starting");
     while ((edge = FindPlayer()) == IntPtr.Zero || !Measure()) {
       if (waited.ElapsedMilliseconds > 30000) return;
       System.Threading.Thread.Sleep(250);
@@ -121,6 +151,10 @@ public class MwBubble {
     MwNative.SetWindowLong(edge, -20, (MwNative.GetWindowLong(edge, -20) | 0x80) & ~0x40000);
     MwNative.SetWindowRgn(edge, MwNative.CreateRectRgn(0, 0, 0, 0), true);
     MwNative.ShowWindow(edge, 4);
+    int noFrame = 1; // no Windows frame or shadow around the player
+    MwNative.DwmSetWindowAttribute(edge, 2, ref noFrame, 4);
+    MwNative.Park(edge);
+    Log(string.Format("player found: page {0}x{1} at offset {2},{3}", contentW, contentH, offX, offY));
 
     BuildWindow();
     var app = new Application();
@@ -154,7 +188,15 @@ public class MwBubble {
       Width = SizeDip, Height = SizeDip, Fill = new SolidColorBrush(Color.FromRgb(0x18, 0x18, 0x18)),
       Effect = new DropShadowEffect { BlurRadius = 16, ShadowDepth = 3, Opacity = 0.6, Color = Colors.Black }
     };
-    art = new Ellipse { Width = SizeDip, Height = SizeDip, Fill = Placeholder() };
+    spin = new RotateTransform(0);
+    art = new Ellipse { Width = SizeDip, Height = SizeDip, Fill = Placeholder(), RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = spin };
+    miniSpin = new RotateTransform(0);
+    mini = new Ellipse {
+      Width = 26, Height = 26, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
+      Margin = new Thickness(0, 4, 4, 0), Stroke = new SolidColorBrush(Color.FromRgb(0x12, 0x12, 0x12)), StrokeThickness = 2,
+      RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = miniSpin, Visibility = Visibility.Collapsed,
+      Effect = new DropShadowEffect { BlurRadius = 8, ShadowDepth = 2, Opacity = 0.6, Color = Colors.Black }
+    };
     ring = new Ellipse {
       Width = SizeDip + 1, Height = SizeDip + 1, StrokeThickness = 2.5,
       Stroke = new SolidColorBrush(Color.FromRgb(0x1E, 0xD7, 0x60)), Opacity = 0
@@ -162,6 +204,7 @@ public class MwBubble {
     grid.Children.Add(shadow);
     grid.Children.Add(art);
     grid.Children.Add(ring);
+    grid.Children.Add(mini);
     win.Content = grid;
     win.Cursor = Cursors.Hand;
 
@@ -239,7 +282,9 @@ public class MwBubble {
   void Expand(bool focus) {
     if (animating) return;
     if (open) { if (focus) Focus(); return; }
-    if (!Measure()) return;
+    // The page's child window can come and go; the size measured at start still holds.
+    if (!Measure() && contentW == 0) { Log("expand: could not measure the player window"); return; }
+    Log(string.Format("expand: page {0}x{1} at offset {2},{3}", contentW, contentH, offX, offY));
     Rect panel = PanelPx(), bubble = BubblePx();
     // Put the page where the panel goes; the region starts as the bubble's circle.
     MwNative.SetWindowPos(edge, Topmost, (int)panel.Left - offX, (int)panel.Top - offY, 0, 0, 0x0001 | 0x0010 | 0x0040);
@@ -256,6 +301,7 @@ public class MwBubble {
     Rect panel = PanelPx(), bubble = BubblePx();
     Animate(new Rect(0, 0, contentW, contentH), Relative(bubble, panel), RadiusDip * 2 * scale, bubble.Width);
     MwNative.SetWindowRgn(edge, MwNative.CreateRectRgn(0, 0, 0, 0), true);
+    MwNative.Park(edge);
     open = false;
     pinned = false;
     win.Opacity = 1;
@@ -310,20 +356,24 @@ public class MwBubble {
       string json = e.Result;
       var img = Regex.Match(json, "\"image\":\"([^\"]*)\"").Groups[1].Value;
       bool playing = json.Contains("\"playing\":true");
+      bool musicPlaying = json.Contains("\"musicPlaying\":true");
+      var musicImg = Regex.Match(json, "\"music\":\"([^\"]*)\"").Groups[1].Value;
       int count = int.Parse(Regex.Match(json, "\"summons\":(\\d+)").Groups[1].Value);
       if (summons >= 0 && count > summons) Expand(true);
       summons = count;
-      ring.Opacity = playing ? 1 : 0;
-      art.Opacity = playing ? 1 : 0.8;
-      if (img != shownImage) {
-        shownImage = img;
-        if (img.Length == 0) { art.Fill = Placeholder(); return; }
-        var bmp = new BitmapImage();
-        bmp.BeginInit();
-        bmp.UriSource = new Uri(img);
-        bmp.DecodePixelWidth = 160;
-        bmp.EndInit();
-        art.Fill = new ImageBrush(bmp) { Stretch = Stretch.UniformToFill };
+      // Big bubble: the podcast (or the music when there's no podcast). Small one: the music.
+      string big = img.Length > 0 ? img : musicImg;
+      bool bigPlaying = img.Length > 0 ? playing : musicPlaying;
+      string small = img.Length > 0 ? musicImg : "";
+      ring.Opacity = playing || musicPlaying ? 1 : 0;
+      art.Opacity = bigPlaying ? 1 : 0.85;
+      if ((spin.HasAnimatedProperties) != bigPlaying) Spin(spin, bigPlaying, 12);
+      if ((miniSpin.HasAnimatedProperties) != musicPlaying) Spin(miniSpin, musicPlaying, 6);
+      if (big != shownImage) { shownImage = big; art.Fill = big.Length == 0 ? Placeholder() : Art(big); }
+      if (small != shownMusic) {
+        shownMusic = small;
+        mini.Visibility = small.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        if (small.Length > 0) mini.Fill = Art(small);
       }
     };
     client.DownloadStringAsync(new Uri(server + "/bubble"));
