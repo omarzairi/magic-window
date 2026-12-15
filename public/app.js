@@ -539,8 +539,8 @@ async function startMain() {
     paintPlay();
   }
 
+  // Keeps polling while the bubble is closed (the page counts as hidden then) so the bubble follows the music.
   async function pollMain() {
-    if (document.visibilityState !== 'visible') return;
     try {
       lastMusicState = await mainApi.getPlaybackState();
       paintMusic(describeMusic(lastMusicState));
