@@ -1,6 +1,11 @@
 const SIZE_KEY = 'mw.size';
 const MIN_W = 340;
 const MIN_H = 480;
+// Big enough to browse, small enough to stay a pop-up that opens smoothly.
+const maxW = () => Math.max(MIN_W, Math.round(screen.availWidth * 0.45));
+const maxH = () => Math.max(MIN_H, Math.round(screen.availHeight * 0.85));
+const clampW = (w) => Math.min(maxW(), Math.max(MIN_W, w));
+const clampH = (h) => Math.min(maxH(), Math.max(MIN_H, h));
 
 /**
  * A grip on the corner of the player that faces the middle of the screen. Dragging it
@@ -9,7 +14,9 @@ const MIN_H = 480;
 export function addResizeGrip(parent) {
   try {
     const saved = JSON.parse(localStorage.getItem(SIZE_KEY));
-    if (saved?.w && saved?.h) window.resizeTo(saved.w, saved.h);
+    const w = clampW(saved?.w || window.outerWidth);
+    const h = clampH(saved?.h || window.outerHeight);
+    if (w !== window.outerWidth || h !== window.outerHeight) window.resizeTo(w, h);
   } catch { /* no saved size yet */ }
 
   const grip = document.createElement('div');
@@ -36,8 +43,8 @@ export function addResizeGrip(parent) {
     const move = (e) => {
       const dx = e.screenX - start.x;
       const dy = e.screenY - start.y;
-      const w = Math.max(MIN_W, Math.round(start.w + (left ? -dx : dx)));
-      const h = Math.max(MIN_H, Math.round(start.h + (top ? -dy : dy)));
+      const w = clampW(Math.round(start.w + (left ? -dx : dx)));
+      const h = clampH(Math.round(start.h + (top ? -dy : dy)));
       const mx = left ? window.outerWidth - w : 0;
       const my = top ? window.outerHeight - h : 0;
       window.resizeTo(w, h);
