@@ -11,6 +11,7 @@ import { SLEEP_CHOICES, createSleepTimer } from './lib/sleep-timer.js';
 import { describeEpisode, describeMusic } from './lib/now-playing.js';
 import { createQueue } from './lib/queue.js';
 import { endedNaturally } from './lib/advance.js';
+import { createFader, loadMix, musicTarget, saveMix, swapFocus, withDuck, withMusicLevel } from './lib/mix.js';
 import { icon } from './ui/icons.js';
 import { attachMenu } from './ui/menu.js';
 import { buildLibrary } from './ui/library.js';
@@ -183,6 +184,12 @@ const MAIN_TEMPLATE = `
       <input type="range" id="musVol" min="0" max="100" value="50" aria-label="Music volume" disabled>
       <span class="val" id="musVolVal">–</span>
     </div>
+    <div class="mix-row">
+      <button class="pill-toggle" id="duckBtn" aria-pressed="false"
+        title="Music fades down while the podcast plays and back up when it pauses">${icon('duck', 15)}<span>Auto-duck</span></button>
+      <span class="mix-hint" id="mixHint"></span>
+      <button class="pill-toggle" id="swapBtn" title="Swap which one plays in front">${icon('swap', 15)}<span>Swap</span></button>
+    </div>
   </section>
   <nav id="tabs" aria-label="Find a podcast"></nav>
   <section id="list"></section>
@@ -257,7 +264,11 @@ async function startMain() {
     toastTimer = setTimeout(() => { box.hidden = true; }, ms);
   }
 
-  const startVol = Number(localStorage.getItem(PODCAST_VOL_KEY) ?? 70);
+  let mix = loadMix(localStorage);
+  if (localStorage.getItem('mw.mix') === null && localStorage.getItem(PODCAST_VOL_KEY) !== null) {
+    mix = { ...mix, podcast: Number(localStorage.getItem(PODCAST_VOL_KEY)) }; // keep the level set before mixes existed
+  }
+  const startVol = mix.podcast;
   el('podVol').value = startVol;
   el('podVolVal').textContent = `${startVol}%`;
   paintRange(el('podVol'));
@@ -370,6 +381,7 @@ async function startMain() {
     if (!seeking) paintSeek(positionNow());
     sleepTimer.updateEpisode(msLeft(), podcastPlaying());
     paintPlay();
+    applyDuck();
   });
   player.onError((_kind, message) => toast(message, 6000));
   window.addEventListener('pagehide', () => saveLast(true));
@@ -393,12 +405,23 @@ async function startMain() {
   };
 
   /* ----- podcast volume ----- */
+  function paintPodcastVolume(v) {
+    el('podVol').value = v;
+    el('podVolVal').textContent = `${v}%`;
+    paintRange(el('podVol'));
+  }
+  const podcastFader = createFader({
+    apply: (v) => { player.setVolume(v / 100); paintPodcastVolume(v); },
+    stepMs: 40,
+    steps: 14,
+  });
   el('podVol').oninput = (e) => {
     const v = Number(e.target.value);
+    podcastFader.cancel();
     player.setVolume(v / 100);
-    el('podVolVal').textContent = `${v}%`;
-    paintRange(e.target);
-    localStorage.setItem(PODCAST_VOL_KEY, v);
+    paintPodcastVolume(v);
+    mix = { ...mix, podcast: v };
+    saveMix(localStorage, mix);
   };
   wireMute(el('podMute'), el('podVol'), 'podcast');
 
@@ -510,10 +533,70 @@ async function startMain() {
   el('musVol').oninput = (e) => {
     musicDragging = true;
     const v = Number(e.target.value);
+    musicFader.cancel();
     el('musVolVal').textContent = `${v}%`;
     paintRange(e.target);
     pushMusicVolume(v);
+    mix = withMusicLevel(mix, v, podcastPlaying());
+    saveMix(localStorage, mix);
   };
+
+  /* ----- the mix: auto-duck and swap ----- */
+  // Music volume changes go through Spotify's servers, so fades use fewer, slower steps.
+  const musicFader = createFader({
+    apply: (v) => {
+      mainApi.setVolume(v).catch(() => {});
+      if (!music) return;
+      music = { ...music, volume: v };
+      if (!musicDragging) {
+        el('musVol').value = v;
+        el('musVolVal').textContent = `${v}%`;
+        paintRange(el('musVol'));
+      }
+    },
+    stepMs: 180,
+    steps: 6,
+  });
+  function fadeMusicTo(target) {
+    if (target === null || !music || music.volume === null || music.volume === target) return;
+    if (document.visibilityState !== 'visible') musicFader.fadeTo(target, target); // hidden pages run timers slowly
+    else musicFader.fadeTo(music.volume, target);
+  }
+
+  function paintMix() {
+    el('duckBtn').setAttribute('aria-pressed', String(mix.duck));
+    const inFront = mix.podcast >= mix.musicUnder ? 'Podcast in front' : 'Music in front';
+    el('mixHint').textContent = mix.duck ? `${inFront} · music ${podcastPlaying() ? 'under the podcast' : 'on its own'}` : inFront;
+    el('musVol').setAttribute('aria-label', mix.duck && podcastPlaying() ? 'Music volume under the podcast' : 'Music volume');
+  }
+
+  let duckedFor = false; // whether the music level was last set for a playing podcast
+  function applyDuck() {
+    const playing = podcastPlaying();
+    paintMix();
+    if (playing === duckedFor) return;
+    duckedFor = playing;
+    fadeMusicTo(musicTarget(mix, playing));
+  }
+
+  el('duckBtn').onclick = () => {
+    mix = withDuck(mix, !mix.duck, music?.volume ?? undefined);
+    saveMix(localStorage, mix);
+    duckedFor = podcastPlaying();
+    fadeMusicTo(musicTarget(mix, duckedFor));
+    paintMix();
+    toast(mix.duck ? 'Auto-duck on. Music fades down while the podcast plays.' : 'Auto-duck off.');
+  };
+
+  el('swapBtn').onclick = () => {
+    const before = mix;
+    mix = swapFocus(mix);
+    saveMix(localStorage, mix);
+    podcastFader.fadeTo(before.podcast, mix.podcast);
+    fadeMusicTo(musicTarget(mix, podcastPlaying()) ?? mix.musicUnder);
+    paintMix();
+  };
+  paintMix();
   el('musVol').onchange = () => {
     pushMusicVolume.flush();
     musicDragging = false;

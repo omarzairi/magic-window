@@ -223,6 +223,20 @@ input[type=range]:disabled::-webkit-slider-thumb { opacity: 0; }
 .cover.has-art .ico { display: none; }
 .music-ctl { display: flex; align-items: center; gap: 4px; flex: none; }
 
+/* ---- the mix: auto-duck + swap ---- */
+.mix-row { display: flex; align-items: center; gap: 8px; }
+.pill-toggle {
+  display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px 0 8px; flex: none;
+  border-radius: 999px; background: var(--chip); color: var(--text-sub); font-size: 12px; font-weight: 600;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.pill-toggle:hover { background: var(--chip-hover); color: var(--text); }
+.pill-toggle[aria-pressed=true] { background: rgba(30, 215, 96, 0.14); color: var(--accent); }
+.mix-hint {
+  flex: 1; min-width: 0; color: var(--text-dim); font-size: 11.5px; text-align: center;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
 /* ---- tabs + list ---- */
 #tabs { display: flex; gap: 8px; padding: 14px var(--pad) 10px; }
 .tab, .chip {

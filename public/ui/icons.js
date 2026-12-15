@@ -23,6 +23,10 @@ const PATHS = {
   addQueue: `<path d="M4 6.5h11M4 11.5h11M4 16.5h6.5M17.5 13.5v7M14 17h7" ${S} stroke-width="1.8"/>`,
   queued: `<path d="M4 6.5h11M4 11.5h11M4 16.5h6.5" ${S} stroke-width="1.8"/><path d="M13.8 17.2l2.3 2.3 4.4-4.6" ${S} stroke-width="2"/>`,
   up: `<path d="M6 14.5 12 8.5l6 6" ${S} stroke-width="2"/>`,
+  duck: `<path d="M4 8v8M8 5v14M12 9.5v5" ${S} stroke-width="2"/><path d="M18 5v12.5M15 14.5l3 3 3-3" ${S} stroke-width="2"/>`,
+  swap: `<path d="M8 19V5M4.5 8.5 8 5l3.5 3.5M16 5v14M12.5 15.5 16 19l3.5-3.5" ${S} stroke-width="2"/>`,
+  scenes: `<rect x="3.5" y="5" width="11" height="11" rx="2.5" ${S} stroke-width="1.8"/><rect x="9.5" y="9" width="11" height="11" rx="2.5" fill="currentColor"/>`,
+  save: `<path d="M12 5v14M5 12h14" ${S} stroke-width="2"/>`,
 };
 
 export function icon(name, size = 20) {
