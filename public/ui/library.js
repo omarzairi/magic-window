@@ -4,10 +4,11 @@ import { STALE, latestOnly } from '../lib/latest.js';
 import { pickImage } from '../lib/now-playing.js';
 import { icon } from './icons.js';
 
-const TABS = [['library', 'Library'], ['search', 'Search'], ['link', 'Link']];
+const TABS = [['library', 'Library'], ['search', 'Search'], ['queue', 'Queue'], ['link', 'Link']];
 const SHELVES = [['shows', 'Podcasts'], ['books', 'Audiobooks']];
 const FILTERS = [['all', 'All'], ['shows', 'Podcasts'], ['books', 'Audiobooks'], ['episodes', 'Episodes']];
 const THUMB_PX = 96;
+const ART_PX = 120; // what the player shows for a queued item
 const SEARCH_DELAY_MS = 220;
 
 const fmtMinutes = (ms) => {
@@ -44,7 +45,8 @@ const episodeProgress = (ep) => {
   return Math.min(1, resume.resume_position_ms / ep.duration_ms);
 };
 
-function listItem({ img, l1, l2, progress = null, onClick }) {
+/** A list row; actions add small round buttons after it: { icon, label, onClick, on, uri }. */
+function listItem({ img, l1, l2, progress = null, onClick, actions = [] }) {
   const btn = document.createElement('button');
   btn.className = 'list-item';
   btn.innerHTML = '<div class="thumb"></div><div class="lines"><div class="l1"></div><div class="l2"></div></div>';
@@ -59,7 +61,22 @@ function listItem({ img, l1, l2, progress = null, onClick }) {
     btn.querySelector('.lines').append(bar);
   }
   btn.onclick = onClick;
-  return btn;
+  if (!actions.length) return btn;
+  const row = document.createElement('div');
+  row.className = 'row';
+  row.append(btn);
+  for (const action of actions) {
+    const act = document.createElement('button');
+    act.className = 'row-act';
+    act.innerHTML = icon(action.icon, 18);
+    act.setAttribute('aria-label', action.label);
+    act.title = action.label;
+    if (action.uri) act.dataset.uri = action.uri;
+    act.classList.toggle('on', Boolean(action.on));
+    act.onclick = action.onClick;
+    row.append(act);
+  }
+  return row;
 }
 
 function note(text) {
@@ -70,7 +87,7 @@ function note(text) {
 }
 
 /** The "Your shows / Search / Link" area under the player. */
-export function buildLibrary({ mainApi, magicApi, playEpisodeUri, playChapter }) {
+export function buildLibrary({ mainApi, magicApi, playEpisodeUri, playChapter, queue, playQueued }) {
   const tabsEl = document.getElementById('tabs');
   const listEl = document.getElementById('list');
   let active = 'library';
@@ -85,18 +102,37 @@ export function buildLibrary({ mainApi, magicApi, playEpisodeUri, playChapter })
     const btn = document.createElement('button');
     btn.className = 'tab';
     btn.textContent = label;
+    if (key === 'queue') btn.insertAdjacentHTML('beforeend', ' <span class="count" id="queueCount"></span>');
     btn.onclick = () => { active = key; render(); };
     tabsEl.append(btn);
   }
 
   const clear = () => { listEl.innerHTML = ''; listEl.scrollTop = 0; };
   const play = (ep) => playEpisodeUri(ep.uri, ep.name);
-  const episodeItem = (ep, fallbackImg) => listItem({
+
+  // The + button on episodes and chapters; it turns into a check while the item is queued.
+  function queueAction(item) {
+    const queued = queue.has(item.uri);
+    return {
+      icon: queued ? 'queued' : 'addQueue',
+      label: queued ? 'Remove from queue' : 'Add to queue',
+      uri: item.uri,
+      on: queued,
+      onClick: () => (queue.has(item.uri) ? queue.remove(item.uri) : queue.add(item)),
+    };
+  }
+  const queueItem = (ep, kind, show, fallbackImg) => ({
+    uri: ep.uri, kind, title: ep.name, show: show || ep.show?.name || '',
+    image: pickImage(ep.images, ART_PX) || fallbackImg || '', durationMs: ep.duration_ms || 0,
+  });
+
+  const episodeItem = (ep, fallbackImg, showName) => listItem({
     img: pickImage(ep.images, THUMB_PX) || fallbackImg,
     l1: ep.name,
     l2: episodeLine(ep),
     progress: episodeProgress(ep),
     onClick: () => play(ep),
+    actions: [queueAction(queueItem(ep, 'episode', showName, fallbackImg))],
   });
   const showItem = (show, backTo) => listItem({
     img: pickImage(show.images, THUMB_PX),
@@ -140,6 +176,7 @@ export function buildLibrary({ mainApi, magicApi, playEpisodeUri, playChapter })
       l2: lengthLine(ch),
       progress: episodeProgress(ch),
       onClick: () => playChapter({ book, chapters, index }),
+      actions: [queueAction(queueItem(ch, 'chapter', book.name, fallback))],
     })));
   }
 
@@ -156,7 +193,7 @@ export function buildLibrary({ mainApi, magicApi, playEpisodeUri, playChapter })
     listEl.lastChild.remove();
     if (!episodes.length) return listEl.append(note('This show has no episodes yet.'));
     const fallback = pickImage(show.images, THUMB_PX);
-    for (const ep of episodes) listEl.append(episodeItem(ep, fallback));
+    for (const ep of episodes) listEl.append(episodeItem(ep, fallback, show.name));
   }
 
   function shelfChips() {
@@ -302,6 +339,45 @@ export function buildLibrary({ mainApi, magicApi, playEpisodeUri, playChapter })
     input.focus();
   }
 
+  function renderQueue() {
+    clear();
+    const items = queue.list();
+    if (!items.length) {
+      const empty = note('Nothing queued. Press ');
+      empty.insertAdjacentHTML('beforeend', `<span class="inline-ico">${icon('addQueue', 15)}</span> on an episode or chapter and it plays when the current one ends.`);
+      return listEl.append(empty);
+    }
+    const head = document.createElement('div');
+    head.className = 'queue-head';
+    head.innerHTML = '<div class="section-title">Up next</div><button class="text-btn">Clear queue</button>';
+    head.querySelector('button').onclick = () => queue.clear();
+    listEl.append(head);
+    items.forEach((item, i) => listEl.append(listItem({
+      img: item.image,
+      l1: item.title,
+      l2: [item.kind === 'chapter' ? 'Chapter' : 'Episode', item.show].filter(Boolean).join(' · '),
+      onClick: () => playQueued(item),
+      actions: [
+        ...(i ? [{ icon: 'up', label: 'Move up', onClick: () => queue.move(item.uri, -1) }] : []),
+        { icon: 'close', label: 'Remove from queue', onClick: () => queue.remove(item.uri) },
+      ],
+    })));
+  }
+
+  /** Keep the Queue tab count, the + buttons and an open queue in step with the queue. */
+  function queueChanged() {
+    const count = document.getElementById('queueCount');
+    if (count) count.textContent = queue.size ? String(queue.size) : '';
+    for (const act of listEl.querySelectorAll('.row-act[data-uri]')) {
+      const queued = queue.has(act.dataset.uri);
+      act.innerHTML = icon(queued ? 'queued' : 'addQueue', 18);
+      act.classList.toggle('on', queued);
+      act.setAttribute('aria-label', queued ? 'Remove from queue' : 'Add to queue');
+      act.title = act.getAttribute('aria-label');
+    }
+    if (active === 'queue') renderQueue();
+  }
+
   function renderLink() {
     clear();
     const form = document.createElement('form');
@@ -328,8 +404,11 @@ export function buildLibrary({ mainApi, magicApi, playEpisodeUri, playChapter })
     [...tabsEl.children].forEach((btn, i) => btn.setAttribute('aria-selected', String(TABS[i][0] === active)));
     if (active === 'library') return renderLibrary();
     if (active === 'search') return renderSearch();
+    if (active === 'queue') return renderQueue();
     return renderLink();
   }
 
   render();
+  queueChanged();
+  return { queueChanged };
 }
