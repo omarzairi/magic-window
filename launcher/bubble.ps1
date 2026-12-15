@@ -5,7 +5,8 @@
 
 $ErrorActionPreference = 'Stop'
 $mutex = New-Object System.Threading.Mutex($false, 'Global\MagicWindowBubble')
-if (-not $mutex.WaitOne(0)) { exit }
+# A bubble that was force-stopped leaves its mutex abandoned; taking it over is fine.
+try { if (-not $mutex.WaitOne(0)) { exit } } catch [System.Threading.AbandonedMutexException] { }
 
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Xaml
 
@@ -40,6 +41,7 @@ public static class MwNative {
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int key);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
   [DllImport("user32.dll")] public static extern int SetWindowRgn(IntPtr h, IntPtr rgn, bool redraw);
@@ -74,7 +76,7 @@ public class MwBubble {
   IntPtr edge;
   int offX, offY, contentW, contentH; // page area inside the Edge window, in pixels
   double scale = 1;
-  bool open, animating, pinned;
+  bool open, animating;
   int leaveTicks, misses, summons = -1;
   string shownImage = "", shownMusic = "", logFile;
   Window win;
@@ -368,24 +370,22 @@ public class MwBubble {
     win.Opacity = 0;
     Animate(Relative(bubble, panel), new Rect(0, 0, contentW, contentH), bubble.Width, RadiusDip * 2 * scale);
     open = true;
-    pinned = false;
     leaveTicks = 0;
     if (focus) Focus();
   }
 
   void Collapse() {
     if (!open || animating) return;
+    Log("collapse");
     Rect panel = PanelPx(), bubble = BubblePx();
     Animate(new Rect(0, 0, contentW, contentH), Relative(bubble, panel), RadiusDip * 2 * scale, bubble.Width);
     MwNative.SetWindowRgn(edge, MwNative.CreateRectRgn(0, 0, 0, 0), true);
     open = false;
-    pinned = false;
     win.Opacity = 1;
     Grow(1);
   }
 
   void Focus() {
-    pinned = true;
     MwNative.SetForegroundWindow(edge);
   }
 
@@ -424,9 +424,8 @@ public class MwBubble {
     Rect panel = PanelPx();
     panel.Inflate(8 * scale, 8 * scale);
     bool inside = panel.Contains(new Point(p.X, p.Y)) || BubblePx().Contains(new Point(p.X, p.Y));
-    bool focused = MwNative.GetForegroundWindow() == edge;
-    if (!focused) pinned = false;
-    if (inside || pinned) { leaveTicks = 0; return; }
+    bool buttonDown = (MwNative.GetAsyncKeyState(0x01) & 0x8000) != 0; // e.g. dragging the resize grip
+    if (inside || buttonDown) { leaveTicks = 0; return; }
     if (++leaveTicks >= 8) Collapse(); // about half a second away
   }
 
